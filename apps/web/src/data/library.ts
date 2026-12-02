@@ -293,3 +293,144 @@ export function formatMeta(row: MetaRow): string {
   const date = row.d === "????.??.??" ? "" : row.d.slice(0, 4);
   return [row.e, date, row.eco].filter(Boolean).join(" · ");
 }
+
+/* -------- Фильтрация по игрокам: индекс, подсказки, выборка -------- */
+
+/** Подсказка игрока: оригинальное написание + число партий за каждый цвет. */
+export interface PlayerSuggestion {
+  name: string;
+  white: number;
+  black: number;
+}
+
+/** Фильтры выборки партий: белые / чёрные / свободный текст. */
+export interface GameFilters {
+  white?: string;
+  black?: string;
+  query?: string;
+}
+
+const CYR_RE = /[а-яё]/;
+
+/**
+ * Нормализация имени для сравнения: нижний регистр → транслит кириллицы →
+ * двойная фонетическая редукция. Двойная и симметричная с обеих сторон
+ * сравнения, поэтому «carlsen», «Carlsen» и «Карлсен» сходятся в «karlsen».
+ */
+function normalizeName(src: string): string {
+  const lower = src.toLowerCase();
+  const latin = CYR_RE.test(lower) ? lower.replace(/[а-яё]/g, (ch) => CYR[ch] ?? ch) : lower;
+  return reduceLatin(reduceLatin(latin));
+}
+
+/** Кеш индекса игроков: привязан к identity массива rows (как reducedCache). */
+let playerCache: {
+  rows: MetaRow[];
+  index: Map<string, { white: number; black: number }>;
+} | null = null;
+
+/**
+ * Индекс уникальных имён игроков → число партий за белых / за чёрных.
+ * Однопроходный, строится лениво, кешируется на массив rows.
+ */
+export function playerIndex(rows: MetaRow[]): Map<string, { white: number; black: number }> {
+  if (playerCache && playerCache.rows === rows) return playerCache.index;
+  const index = new Map<string, { white: number; black: number }>();
+  for (const row of rows) {
+    const w = index.get(row.w);
+    if (w) w.white++;
+    else index.set(row.w, { white: 1, black: 0 });
+    const b = index.get(row.b);
+    if (b) b.black++;
+    else index.set(row.b, { white: 0, black: 1 });
+  }
+  playerCache = { rows, index };
+  return index;
+}
+
+/**
+ * Подсказки игроков по вводу: совпадения по имени в любой роли (белые/чёрные),
+ * без учёта регистра, кириллица через ту же редукцию, что в searchGames.
+ * Сортировка: префикс (2) > подстрока (1), затем по суммарному числу партий,
+ * затем по имени. Возвращает оригинальное написание.
+ */
+export function suggestPlayers(rows: MetaRow[], typed: string, limit = 8): PlayerSuggestion[] {
+  const query = normalizeName(typed.trim());
+  if (!query) return [];
+  const index = playerIndex(rows);
+  const found: (PlayerSuggestion & { match: number })[] = [];
+  for (const [name, counts] of index) {
+    const norm = normalizeName(name);
+    const match = norm.startsWith(query) ? 2 : norm.includes(query) ? 1 : 0;
+    if (!match) continue;
+    found.push({ name, white: counts.white, black: counts.black, match });
+  }
+  found.sort(
+    (a, b) =>
+      b.match - a.match ||
+      b.white + b.black - (a.white + a.black) ||
+      a.name.localeCompare(b.name),
+  );
+  return found.slice(0, limit).map(({ name, white, black }) => ({ name, white, black }));
+}
+
+/**
+ * Выборка партий по структурным фильтрам. white матчит ТОЛЬКО row.w, black —
+ * ТОЛЬКО row.b (подстрока, нормированное сравнение как в suggestPlayers);
+ * query — свободный текст по «белые + чёрные + турнир» (кириллица через
+ * редукцию, латиница — обычный substring). Пустые фильтры → пусто (не весь
+ * индекс). Сортировка по дате desc, total — без учёта offset/limit.
+ */
+export function filterGames(
+  rows: MetaRow[],
+  filters: GameFilters,
+  limit = 60,
+  offset = 0,
+): { total: number; slice: MetaRow[] } {
+  const white = (filters.white ?? "").trim();
+  const black = (filters.black ?? "").trim();
+  const query = (filters.query ?? "").trim();
+  if (!white && !black && !query) return { total: 0, slice: [] };
+
+  const nw = white ? normalizeName(white) : "";
+  const nb = black ? normalizeName(black) : "";
+
+  const q = query.toLowerCase();
+  const cyrQuery = q ? CYR_RE.test(q) : false;
+  const qterms = q ? q.split(/\s+/).filter(Boolean) : [];
+  // В кириллическом режиме термы тоже редуцируются — hay берём из общего кеша.
+  const nqterms = cyrQuery
+    ? qterms
+        .map((t) => reduceLatin(t.replace(/[а-яё]/g, (ch) => CYR[ch] ?? ch)))
+        .filter(Boolean)
+    : [];
+  // Запрос из одних «ъ/ь» вырождается в пустые термы — как в searchGames, 0.
+  if (cyrQuery && qterms.length > 0 && nqterms.length === 0) return { total: 0, slice: [] };
+  const hays = cyrQuery ? reducedHays(rows) : null;
+
+  const matched: MetaRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (nw && !normalizeName(row.w).includes(nw)) continue;
+    if (nb && !normalizeName(row.b).includes(nb)) continue;
+    if (qterms.length) {
+      let ok = true;
+      if (hays) {
+        const hay = hays[i]!;
+        for (const t of nqterms) {
+          if (!hay.includes(t)) { ok = false; break; }
+        }
+      } else {
+        const hay = `${row.w} ${row.b} ${row.e}`.toLowerCase();
+        for (const t of qterms) {
+          if (!hay.includes(t)) { ok = false; break; }
+        }
+      }
+      if (!ok) continue;
+    }
+    matched.push(row);
+  }
+
+  matched.sort((a, b) => b.d.localeCompare(a.d));
+  return { total: matched.length, slice: matched.slice(offset, offset + limit) };
+}

@@ -227,6 +227,34 @@ function reducedHays(rows: MetaRow[]): string[] {
   return hays;
 }
 
+/**
+ * Редуцированный скан: термы из уже редуцированного запроса, поиск по
+ * редуцированным hay-строкам, скоринг/сортировка/limit как в латинском пути.
+ * Используется кириллической ветвью и фолбэком при 0 результатов.
+ */
+function scanReduced(rows: MetaRow[], hays: string[], nq: string, limit: number): MetaRow[] {
+  // Ъ/Ь транслитерируются в пустые строки — пустых термов быть не должно,
+  // иначе запрос из одних «ъ» матчил бы весь индекс.
+  const nterms = nq.split(/\s+/).filter(Boolean);
+  if (!nterms.length) return [];
+  const found: { row: MetaRow; score: number }[] = [];
+  for (let n = 0; n < rows.length; n++) {
+    const row = rows[n]!;
+    const hay = hays[n]!;
+    let score = 0;
+    let ok = true;
+    for (const t of nterms) {
+      const idx = hay.indexOf(t);
+      if (idx < 0) { ok = false; break; }
+      // Скоринг тот же, что в латинском пути: начало имени весомее.
+      score += idx === 0 || hay[idx - 1] === " " || hay[idx - 1] === "," ? 2 : 1;
+    }
+    if (ok) found.push({ row, score });
+  }
+  found.sort((a, b) => b.row.d.localeCompare(a.row.d) || b.score - a.score);
+  return found.slice(0, limit).map((h) => h.row);
+}
+
 /** Подстрочный поиск без учёта регистра по игрокам и турниру. */
 export function searchGames(rows: MetaRow[], query: string, limit = 100): MetaRow[] {
   const q = query.trim().toLowerCase();
@@ -236,27 +264,7 @@ export function searchGames(rows: MetaRow[], query: string, limit = 100): MetaRo
   // иначе в латинском индексе («Carlsen») ничего не находится.
   if (/[а-яё]/.test(q)) {
     const nq = reduceLatin(q.replace(/[а-яё]/g, (ch) => CYR[ch] ?? ch));
-    // Ъ/Ь транслитерируются в пустые строки — пустых термов быть не должно,
-    // иначе запрос из одних «ъ» матчил бы весь индекс.
-    const nterms = nq.split(/\s+/).filter(Boolean);
-    if (!nterms.length) return [];
-    const hays = reducedHays(rows);
-    const found: { row: MetaRow; score: number }[] = [];
-    for (let n = 0; n < rows.length; n++) {
-      const row = rows[n]!;
-      const hay = hays[n]!;
-      let score = 0;
-      let ok = true;
-      for (const t of nterms) {
-        const idx = hay.indexOf(t);
-        if (idx < 0) { ok = false; break; }
-        // Скоринг тот же, что в латинском пути: начало имени весомее.
-        score += idx === 0 || hay[idx - 1] === " " || hay[idx - 1] === "," ? 2 : 1;
-      }
-      if (ok) found.push({ row, score });
-    }
-    found.sort((a, b) => b.row.d.localeCompare(a.row.d) || b.score - a.score);
-    return found.slice(0, limit).map((h) => h.row);
+    return scanReduced(rows, reducedHays(rows), nq, limit);
   }
 
   const terms = q.split(/\s+/);
@@ -274,6 +282,10 @@ export function searchGames(rows: MetaRow[], query: string, limit = 100): MetaRo
     if (ok) hits.push({ row, score });
   }
   hits.sort((a, b) => b.row.d.localeCompare(a.row.d) || b.score - a.score);
+  // Фолбэк: обычный поиск ничего не дал — пробуем редуцированный проход
+  // (транслит не нужен, кириллица ушла в свою ветку выше). Запросы с >0 хитов
+  // поведение не меняют: фолбэк запускается только при пустом результате.
+  if (hits.length === 0) return scanReduced(rows, reducedHays(rows), reduceLatin(q), limit);
   return hits.slice(0, limit).map((h) => h.row);
 }
 

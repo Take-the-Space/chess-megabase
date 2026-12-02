@@ -1,6 +1,7 @@
 /**
- * Библиотека партий: поиск по игрокам в локальном индексе + просмотрщик
- * на доске lichess. Тело партии подгружается со спящего Sailbox.
+ * Библиотека партий: фильтрация по игрокам (белые/чёрные) + свободный текст
+ * по локальному индексу и просмотрщик на доске lichess. Тело партии
+ * подгружается со спящего Sailbox.
  */
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
@@ -14,7 +15,9 @@ import { parseSan } from "chessops/san";
 import { ChessBoard } from "@chess-starter/chess";
 import type { Key } from "@chess-starter/chess";
 
-import { formatMeta, fetchGameBody, loadMeta, searchGames, type MetaRow } from "../data/library.ts";
+import { fetchGameBody, filterGames, formatMeta, loadMeta } from "../data/library.ts";
+import type { GameFilters, MetaRow } from "../data/library.ts";
+import { FilterBar, type FilterField } from "./FilterBar.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
 interface Frame {
@@ -75,13 +78,80 @@ const RESULT_RU: Record<string, string> = {
   "*": "*",
 };
 
+/** Сколько партий докидывает «Показать ещё». */
+const PAGE = 60;
+/** Дебаунс применения фильтров: печатание не должно сканировать индекс. */
+const APPLY_DELAY = 200;
+
+/** «1 партия найдена» / «2 партии найдено» / «5 партий найдено». */
+function gamesFound(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const phrase =
+    mod10 === 1 && mod100 !== 11
+      ? "партия найдена"
+      : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+        ? "партии найдено"
+        : "партий найдено";
+  return `${count.toLocaleString("ru")} ${phrase}`;
+}
+
+/**
+ * Индекс хранит имена без пробела после запятой («Carlsen,Magnus»), а люди
+ * печатают «Carlsen, Magnus». Для фильтра это одно и то же имя.
+ */
+function tidyName(value: string | undefined): string {
+  return (value ?? "").replace(/\s*,\s*/g, ",").replace(/\s+/g, " ").trim();
+}
+
+/** Фильтры из ссылки: ?w=белые&b=чёрные&q=уточнение. */
+function urlFilters(): { white: string; black: string; query: string } {
+  if (typeof window === "undefined") return { white: "", black: "", query: "" };
+  const params = new URLSearchParams(window.location.search);
+  return {
+    white: params.get("w")?.trim() ?? "",
+    black: params.get("b")?.trim() ?? "",
+    query: params.get("q")?.trim() ?? "",
+  };
+}
+
+/** Синхронизация фильтров в адресную строку без записи в историю. */
+function syncUrl(filters: GameFilters) {
+  const url = new URL(window.location.href);
+  const put = (key: string, value: string | undefined) => {
+    const trimmed = (value ?? "").trim();
+    if (trimmed) url.searchParams.set(key, trimmed);
+    else url.searchParams.delete(key);
+  };
+  put("w", filters.white);
+  put("b", filters.black);
+  put("q", filters.query);
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const now = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next !== now) window.history.replaceState(null, "", next);
+}
+
 export function LibraryApp() {
+  const initial = urlFilters();
+
   const [meta, setMeta] = createSignal<MetaRow[]>([]);
   const [bootNote, setBootNote] = createSignal("Загрузка…");
+  const [bootError, setBootError] = createSignal("");
   const [booted, setBooted] = createSignal(false);
 
-  const [query, setQuery] = createSignal("");
-  const [hits, setHits] = createSignal<MetaRow[]>([]);
+  const [white, setWhite] = createSignal(initial.white);
+  const [black, setBlack] = createSignal(initial.black);
+  const [query, setQuery] = createSignal(initial.query);
+
+  /** Сколько строк держим в выборке: 60, 120, 180… */
+  const [limit, setLimit] = createSignal(PAGE);
+  const [total, setTotal] = createSignal(0);
+  const [results, setResults] = createSignal<MetaRow[]>([]);
+  /** Фильтры, которым соответствуют показанные результаты (для счётчика). */
+  const [applied, setApplied] = createSignal<GameFilters>({ ...initial });
+
+  /** Выбор подсказки/сброс поля применяются без дебаунса. */
+  let immediate = true;
 
   const [current, setCurrent] = createSignal<MetaRow | undefined>(undefined);
   const [pgn, setPgn] = createSignal<string | undefined>(undefined);
@@ -95,7 +165,24 @@ export function LibraryApp() {
 
   const lofi = new LofiEngine();
 
-  onMount(async () => {
+  const pickGame = async (row: MetaRow) => {
+    setPlaying(false);
+    setCursor(0);
+    setCurrent(row);
+    setPgn(undefined);
+    setLoadNote("Запрашиваем партию…");
+    try {
+      const body = await fetchGameBody(row.i, setLoadNote);
+      setPgn(body);
+      setLoadNote("");
+    } catch (e) {
+      setLoadNote(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const boot = async () => {
+    setBootError("");
+    setBootNote("Загрузка…");
     try {
       const rows = await loadMeta(setBootNote);
       setMeta(rows);
@@ -108,17 +195,64 @@ export function LibraryApp() {
         if (row) void pickGame(row);
       }
     } catch (e) {
-      setBootNote(`Индекс не загрузился: ${e instanceof Error ? e.message : String(e)}`);
+      setBootNote("");
+      setBootError(`Индекс не загрузился: ${e instanceof Error ? e.message : String(e)}`);
     }
-  });
+  };
 
-  // Поиск с дебаунсом по всему индексу.
+  onMount(() => void boot());
+
+  // Применение фильтров: дебаунс, счётчик total без лимита, пагинация offset'ом.
   createEffect(() => {
-    const q = query();
     const rows = meta();
-    const timer = window.setTimeout(() => setHits(searchGames(rows, q, 60)), 180);
+    const filters: GameFilters = {
+      white: tidyName(white()),
+      black: tidyName(black()),
+      query: query(),
+    };
+    const take = limit();
+    if (!rows.length) return;
+    const delay = immediate ? 0 : APPLY_DELAY;
+    const timer = window.setTimeout(() => {
+      immediate = false;
+      const { total: found, slice } = filterGames(rows, filters, take, 0);
+      setTotal(found);
+      setResults(slice);
+      setApplied(filters);
+      syncUrl(filters);
+    }, delay);
     onCleanup(() => clearTimeout(timer));
   });
+
+  const change = (field: FilterField, value: string, applyNow = false) => {
+    immediate = applyNow;
+    setLimit(PAGE);
+    if (field === "white") setWhite(value);
+    else if (field === "black") setBlack(value);
+    else setQuery(value);
+  };
+
+  const swapSides = () => {
+    immediate = true;
+    setLimit(PAGE);
+    const nextWhite = black();
+    const nextBlack = white();
+    setWhite(nextWhite);
+    setBlack(nextBlack);
+  };
+
+  const showMore = () => {
+    immediate = true;
+    setLimit((value) => value + PAGE);
+  };
+
+  /** Заполнен ли хотя бы один фильтр (по применённому состоянию). */
+  const filtered = () =>
+    Boolean(
+      (applied().white ?? "").trim() ||
+        (applied().black ?? "").trim() ||
+        (applied().query ?? "").trim(),
+    );
 
   const frames = createMemo(() => (pgn() ? parseFrames(pgn()!) : []));
   const frame = createMemo(() => {
@@ -154,24 +288,17 @@ export function LibraryApp() {
     }
   };
 
-  const pickGame = async (row: MetaRow) => {
-    setPlaying(false);
-    setCursor(0);
-    setCurrent(row);
-    setPgn(undefined);
-    setLoadNote("Запрашиваем партию…");
-    try {
-      const body = await fetchGameBody(row.i, setLoadNote);
-      setPgn(body);
-      setLoadNote("");
-    } catch (e) {
-      setLoadNote(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   onMount(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      // Клавиши доски не должны срабатывать из полей фильтров (и из dropdown).
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement ||
+        (event.target instanceof HTMLElement && event.target.isContentEditable)
+      ) {
+        return;
+      }
       if (event.key === "ArrowLeft") { setPlaying(false); step(-1); }
       else if (event.key === "ArrowRight") { setPlaying(false); step(1); }
       else if (event.key === "Home") { setPlaying(false); go(0); }
@@ -189,30 +316,52 @@ export function LibraryApp() {
   const whose = (name: string, focus?: string) => (focus && name === focus ? "text-signal" : "");
 
   return (
-    <div class="mx-auto w-full max-w-[1080px] px-4">
-      {/* Поиск */}
-      <div class="py-4">
-        <Show when={!booted()} fallback={
-          <input
-            class="w-full border border-line bg-panel px-4 py-3 text-text rounded-sm placeholder:text-faint focus:border-signal focus:outline-none"
-            placeholder="Игрок или турнир, кириллицей или латиницей: Карлсен, Morozevich, Билль…"
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
+    <div class="mx-auto w-full max-w-[1080px] px-4 pb-10">
+      {/* Панель фильтров: ВНЕ scroll-контейнера результатов, чтобы dropdown
+          подсказок не обрезался. */}
+      <div class="py-3">
+        <Show
+          when={booted()}
+          fallback={
+            <div class="panel flex flex-wrap items-center justify-between gap-3 p-3">
+              <Show
+                when={bootError()}
+                fallback={<span class="label" role="status">{bootNote()}</span>}
+              >
+                {(message) => (
+                  <>
+                    <span class="text-sm text-signal">{message()}</span>
+                    <button class="btn min-h-10" onClick={() => void boot()}>
+                      Повторить
+                    </button>
+                  </>
+                )}
+              </Show>
+            </div>
+          }
+        >
+          <FilterBar
+            rows={meta()}
+            white={white()}
+            black={black()}
+            query={query()}
+            onChange={change}
+            onSwap={swapSides}
           />
-        }>
-          <span class="label">{bootNote()}</span>
         </Show>
       </div>
 
       <div class="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-        {/* Результаты поиска */}
-        <div class="panel max-h-[80vh] overflow-y-auto p-3 lg:max-h-[720px]">
-          <span class="section-title px-1">Партии</span>
-          <Show when={hits().length > 0}>
-            <span class="label px-1">{hits().length < 60 ? hits().length : "первые 60"} найдено</span>
-          </Show>
+        {/* Результаты */}
+        <div class="panel max-h-[70vh] overflow-y-auto p-3 lg:max-h-[720px]">
+          <div class="flex items-baseline justify-between gap-2 px-1">
+            <span class="section-title">Партии</span>
+            <Show when={booted() && filtered()}>
+              <span class="label tabular-nums">{gamesFound(total())}</span>
+            </Show>
+          </div>
           <div class="mt-2 grid gap-1">
-            <For each={hits()}>
+            <For each={results()}>
               {(row) => (
                 <button
                   class={`border-l-2 px-2 py-1.5 text-left transition-colors ${
@@ -233,11 +382,25 @@ export function LibraryApp() {
                 </button>
               )}
             </For>
-            {/* Пустой результат больше не выглядит как «сайт не работает». */}
-            <Show when={booted() && query().trim() !== "" && hits().length === 0}>
+
+            {/* Пустые состояния: панель никогда не молчит. */}
+            <Show when={booted() && !filtered()}>
               <p class="px-2 py-1.5 text-sm text-faint">
-                Ничего не найдено. Попробуйте другую транскрипцию имени (Carlsen, Morozevich) или одно слово.
+                Укажите игрока — например, «Карлсен» или «Morozevich». Поле «Чёрные» можно не
+                заполнять.
               </p>
+            </Show>
+            <Show when={booted() && filtered() && total() === 0}>
+              <p class="px-2 py-1.5 text-sm text-faint">
+                Ничего не найдено. Проверьте написание или попробуйте другую транскрипцию имени
+                (Carlsen, Morozevich).
+              </p>
+            </Show>
+
+            <Show when={results().length < total()}>
+              <button class="btn mt-1 min-h-10 w-full justify-center" onClick={showMore}>
+                Показать ещё
+              </button>
             </Show>
           </div>
         </div>
@@ -263,21 +426,22 @@ export function LibraryApp() {
                 />
               </div>
 
+              {/* avoid-ai-design-ignore: I2 — геометрические глифы управления доской, существующий выбор кита */}
               <div class="mt-3 flex flex-wrap items-center gap-2">
                 <button class="btn" title="В начало (Home)" onClick={() => { setPlaying(false); go(0); }}>
-                  ⏮
+                  ⏮ {/* avoid-ai-design-ignore: I2 */}
                 </button>
                 <button class="btn" title="Назад (←)" onClick={() => { setPlaying(false); step(-1); }}>
-                  ◀
+                  ◀ {/* avoid-ai-design-ignore: I2 */}
                 </button>
                 <button class="btn-primary" title="Автоплей (пробел)" onClick={() => setPlaying((v) => !v)}>
-                  {playing() ? "⏸ Пауза" : "▶ Автоплей"}
+                  {playing() ? "⏸ Пауза" : "▶ Автоплей"} {/* avoid-ai-design-ignore: I2 */}
                 </button>
                 <button class="btn" title="Вперёд (→)" onClick={() => { setPlaying(false); step(1); }}>
-                  ▶
+                  ▶ {/* avoid-ai-design-ignore: I2 */}
                 </button>
                 <button class="btn" title="В конец (End)" onClick={() => { setPlaying(false); go(frames().length - 1); }}>
-                  ⏭
+                  ⏭ {/* avoid-ai-design-ignore: I2 */}
                 </button>
                 <select
                   class="border border-line bg-panel-2 px-2 py-2 text-sm text-muted rounded-sm"
@@ -293,13 +457,13 @@ export function LibraryApp() {
                   title="Генеративная lofi-музыка (M)"
                   onClick={toggleMusic}
                 >
-                  {musicOn() ? "♫ Музыка" : "♪ Тишина"}
+                  {musicOn() ? "♫ Музыка" : "♪ Тишина"} {/* avoid-ai-design-ignore: I2 */}
                 </button>
               </div>
 
               <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
                 <span class="label">
-                  Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {frames().length - 1}
+                  Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {Math.max(0, frames().length - 1)}
                 </span>
                 <button class="btn-ghost" onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}>
                   ⇅ Перевернуть доску

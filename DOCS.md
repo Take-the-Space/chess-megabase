@@ -387,3 +387,53 @@ pgnmentor отдаёт коллекции с CRLF. `scripts/build-index.mjs` п�
 ETag `/data/meta.json` обновился (`3dcfca2624e5821c49fffa229abef9d4`),
 прод-смоук: «Карлсен» 4 345, доска рендерит, консоль без ошибок, старые и
 новые `?game=` живы. Бокс после работы — pause.
+
+# Задача D1a: Elo/раунд в meta + пилот TWIC (2026-12-03)
+
+## Что изменилось в данных
+
+- **Elo в meta.json:** `we`/`be` (int, 0 если тега нет в PGN). Покрытие
+  (обе стороны > 0): 127 965/131 019 (97.7%); по источникам kept: broadcast
+  99.6%, chesscom 100%, pgnmentor 97.5%.
+- **Раунд:** только в index.jsonl (`ro`), в meta НЕ включён — с `ro` meta
+  22.48 МБ (превышение бюджета 22 МБ), без `ro` — 21.52 МБ.
+- Формат meta: плоский массив игр `{i,w,b,r,d,e,eco,p,tc,we,be}`;
+  filterGames/searchGames не менялись.
+
+## TWIC-пилот (лицензия и правила)
+
+Лицензия TWIC (theweekinchess.com/twic): «TWIC magazine is free for personal
+use only. All rights are reserved.» → полный бэкфилл НЕ разрешён. Выполнен
+только пилот: 8 выпусков twic1666–1673 (ноябрь 2026), 1506 партий по 21 якорю
+(caruana/erigaisi 174, duda 170, nakamura 157…). Продолжение канала — только
+после явного разрешения правообладателя.
+
+`scripts/ingest-twic.mjs` (идемпотентный):
+- state `.data-new/twic-state.json` (sha1 → префикс), повторный запуск — 0 дублей
+  (проверено: skipped=1506=written);
+- id `{якорь}-NNNNN`, якоря из `scripts/players.json`;
+- TC нормализуется `normTwicTc` в `scripts/tc-broadcast.json` (формат «мин+инк»):
+  «90/30+30:0»→«60+0», «40/5400+30:1800+30»→«120+30», «G/90; +30»→«90+30»,
+  «1h30»→«90min», кавычки→сек; 53 варианта TC корпуса нормализуются;
+- CRLF-файлы TWIC нормализуются при чтении (`\r\n`→`\n`);
+- пустой TimeControl (19 151 партия корпуса) → нет записи → classifyTc по
+  паттернам события/default.
+
+Категории TWIC-партий: blitz 901 / classical 336 / rapid 131 / bullet 10 /
+без записи 128 (пустой TC-тег). Остаточная неточность: «Total Chess Pilot KO
+1–6» (144 партии, «180+2») классифицированы classical вместо blitz — в Event
+нет «Blitz», правка классификатора отложена.
+
+## Пересборка и релиз (фактически)
+
+- meta.json: 131 019 игр, 22 564 123 б (21.52 МБ); tc: classical 61 455 /
+  blitz 46 691 / rapid 18 581 / bullet 3 546 / unknown 746 (не вырос).
+- Бокс sb_15ca5b18 (pgn-library): canonical (34 .pgn) + index.jsonl
+  (154 558 строк) залиты, library.sqlite пересобрана, `/stats` → 154 558
+  games; тела WCh-2026 (Sindarov–Gukesh, Elo 2782/2710) и TWIC-партий
+  отдаются по оффсетам.
+- Сборка: `pnpm --filter web build` + `tsc` — OK. E2E локально 27/27,
+  прод-смоук 20/20, `?game=gukesh-02445` — доска рендерит, консоль чистая.
+- `wrangler deploy`: версия 97267230-acf5-43fa-b6c8-486e06eea11f; ETag meta
+  `c58a9196…` → `9e467cda…`.
+- Коммит 3ee60e1 → main.

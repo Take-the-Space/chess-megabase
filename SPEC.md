@@ -594,3 +594,82 @@ ETag meta обновился, IndexedDB инвалидируется, прод-�
 - Деплой: push main (b45a4a9), wrangler версия 1a52c347-4e4a-4173-a935-
   8dd89c180d2b. ETag meta: 3dcfca26… → c58a9196…; IndexedDB на проде хранит
   новый meta (129 828 строк) с новым ETag — инвалидация сработала.
+
+# Задача D1a: Elo/раунд в meta + пилот TWIC (2026-12-03)
+
+## Цель
+
+Фундамент данных фазы D: Elo обеих сторон в meta.json, раунд — в index.jsonl;
+пилотный инжест TWIC как первый внешний канал свежих OTB-партий; пересборка
+meta и релиз (бокс + прод).
+
+## D1a-1. Elo/раунд в данных
+
+- `build-index.mjs`: `parseHeaderTags` пишет `we`/`be` (int, 0 если тега нет)
+  в meta, `ro` (Round) — только в index.jsonl.
+- `filterGames`/`searchGames` (library.ts) НЕ менялись.
+- Бюджет meta ≤ 22 МБ: с `ro` в meta — 22.48 МБ (превышение), без `ro` —
+  **21.52 МБ** → раунд в meta НЕ включён, только `ro` в index.jsonl.
+
+## D1a-2. Пилот TWIC
+
+- **Лицензия:** «TWIC magazine is free for personal use only. All rights are
+  reserved.» (theweekinchess.com/twic). Полный бэкфилл НЕ разрешён; инжест —
+  только пилот 8 выпусков twic1666–1673 (ноябрь 2026), помечено в SPEC/DOCS.
+- `scripts/ingest-twic.mjs`: идемпотентный state `.data-new/twic-state.json`
+  (sha1 файла → префикс id), якоря из `scripts/players.json`, id
+  `{якорь}-NNNNN`, TC нормализуется в `scripts/tc-broadcast.json`
+  (формат «мин+инк»), CRLF-файлы нормализуются при чтении.
+- `normTwicTc` (отладка на всех 53 вариантах TC корпуса):
+  - `asSec = online || base > 180 || (base >= 60 && /blitz|bullet/i.test(ev))`;
+  - `ONLINE_RE = /chess\.com|lichess|titled|speed\s*chess|3-0|3-1|3\+0/i`
+    по Event+Site;
+  - ветки: A «N+I»/голое N (+`'`/`"`/«per move»), B периодный
+    («90/30+30:0»→«60+0» мин, «40/5400+30:1800+30»→«120+30» сек),
+    C «G/…» (флаг `i`, сепаратор `[;,:]?` опционален), D текстовые
+    (кавычки→sec, «1h30»→мин, инкремент изымается до суммирования,
+    fallback `\+\s*(\d+)\s*$`).
+- Пустой TimeControl в TWIC (19 151 партий корпуса) → нет записи в
+  tc-broadcast → classifyTc по паттернам события/default — by design.
+
+## D1a-3. Релиз
+
+Пересборка meta → cp в web → бокс (canonical + index.jsonl, рестарт server.py,
+sqlite пересобран) → Playwright-смоук локально и на проде → wrangler deploy
+→ SPEC/DOCS → QA-воркер.
+
+## Приёмка
+
+- meta.json ≤ 22 МБ, поле `we`/`be` у TWIC-партий; build+tsc без ошибок.
+- Пилот TWIC: партии в index.jsonl/meta, тела читаются по оффсетам, повторный
+  запуск инжеста — 0 новых записей.
+- Бокс: /stats отражает новый index, WCh-тело отдаётся.
+- Прод: ETag meta обновился, смоук без ошибок консоли.
+
+## Принятая остаточная неточность
+
+- «Total Chess Pilot KO 1–6» (144 партии): TC «180+2», в Event нет «Blitz» →
+  нормализатор хранит «180+2» (classical по порогам). Реально это KO-блиц;
+  разрешение требует правки классификатора событий — отложено.
+
+## Итоги задачи D1a (факт, 2026-12-03)
+
+- build-index: eloTotal 127 965/131 019 (97.7%); round-покрытие broadcast
+  75.1% / pgnmentor 96% / chesscom 0%. Meta 22 564 123 б (21.52 МБ).
+- Пилот TWIC: 1506 партий из 8 выпусков (21 якорь; caruana/erigaisi 174,
+  duda 170, nakamura 157); повторный прогон skipped=1506=written (идемпотентно).
+  Качество: noElo=1, noEco=4, zeroPlies=4, badResult=0; тела 100/100 по
+  оффсетам; id уникальны. tc-broadcast +1380 записей (1664 всего); категории
+  TWIC: blitz 901 / classical 336 / rapid 131 / bullet 10 / без записи 128
+  (пустой TC-тег).
+- Meta-смоук: WCh 2026 Sindarov–Gukesh 6 партий с Elo 2782/2710; tc:
+  classical 61 455 / blitz 46 691 / rapid 18 581 / bullet 3 546 / unknown 746
+  (не вырос).
+- Бокс pgn-library: canonical (34 .pgn) + index.jsonl (154 558 строк) залиты,
+  library.sqlite пересобран, /stats → 154 558 games; тела gukesh-02445 (WCh,
+  Elo 2782/2710) и aronian-05770 (TWIC) отдаются.
+- Сборка: pnpm build + tsc OK. E2E локально 27/27; прод-смоук 20/20;
+  ?game=gukesh-02445 — доска рендерит, консоль чистая.
+- Деплой: wrangler версия 97267230-acf5-43fa-b6c8-486e06eea11f; ETag meta
+  c58a9196… → 9e467cda….
+- Коммит: 3ee60e1 «D1a: Elo/раунд в meta, пилот TWIC (8 недель, 1506 партий)».

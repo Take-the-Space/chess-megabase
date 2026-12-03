@@ -126,6 +126,7 @@ function normMovetext(body) {
 }
 const seen = new Map(); // key -> kept id
 const groupOf = new Map(); // kept id -> [ids]
+const rowById = new Map(rows.map((r) => [r.id, r]));
 for (const r of rows) {
   const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(normMovetext(bodyOf(r))).digest("hex")}`;
   if (seen.has(key)) {
@@ -189,7 +190,7 @@ for (const r of rows) if (keptIds.has(r.id)) {
   indexOut.push({ id: r.id, src: loc.src, off: loc.off, len: loc.len, w: canon.get(r.w), b: canon.get(r.b), we: r.we, be: r.be, r: r.r, d: r.d, e: r.e, s: r.s, eco: r.eco, plies: r.plies });
 }
 for (const [alias, kept] of [...aliasTo].sort((a, b) => a[0].localeCompare(b[0]))) {
-  const kr = rows.find((r) => r.id === kept);
+  const kr = rowById.get(kept);
   const loc = newLoc.get(kept);
   indexOut.push({ id: alias, src: loc.src, off: loc.off, len: loc.len, w: canon.get(kr.w), b: canon.get(kr.b), we: kr.we, be: kr.be, r: kr.r, d: kr.d, e: kr.e, s: kr.s, eco: kr.eco, plies: kr.plies });
 }

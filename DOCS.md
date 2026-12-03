@@ -164,6 +164,34 @@ npx wrangler deploy
    `meta.json` (97 569 строк), `report.json` (числа до/после по якорям,
    слитые группы имён).
 
+## Архитектура пайплайна
+
+```
+.data-source/                     .data-out/                       куда идёт
+├─ *.pgn (24 коллекции) ──┐
+└─ index.jsonl (115 142) ─┴─ scripts/build-index.mjs ──┬─ canonical/*.pgn ────→ бокс /data/canonical
+   scripts/players.json (глоссарий)                    ├─ index.jsonl (115 142) → бокс /data/index.jsonl
+                                                       ├─ meta.json (97 569) ───→ apps/web/public/data/
+                                                       └─ report.json           → только для отчёта
+```
+
+Дальше два независимых таргета:
+
+- **Прод (Cloudflare Workers)** — только статика: `meta.json` зашит в сборку
+  (`public/data/`), деплоится `wrangler deploy`. Все поиски/фильтры работают
+  по meta.json целиком на клиенте.
+- **Бокс (Sail Sailbox)** — тела PGN: `server.py` держит
+  `canonical/*.pgn` + `index.jsonl`, при старте пересобирает `library.sqlite`,
+  отдаёт `GET /g/<id>` (тело партии, нужен заголовок `x-db-key`) и
+  `GET /stats`. Фронт обращается к боксу только за телами партий
+  (`?game=<id>`, включая алиасы удалённых дублей) — подсказки и фильтры
+  с бокса не зависят.
+
+Инварианты, на которых всё держится: id партий не меняются; алиас-строка в
+index.jsonl указывает на `src/off/len` **выжившей** партии (проверено: все
+17 573 алиаса указывают на локацию хранителя); тела в canonical отличаются
+от исходных байт-в-байт только строками `[White]/[Black]`.
+
 ## Как задеплоить результат
 
 ```bash
@@ -175,7 +203,12 @@ sail box cp -r --user 0:0 .data-out/canonical sb_...:/data/stage-canonical
 sail box cp --user 0:0 .data-out/index.jsonl sb_...:/data/index.new.jsonl
 # на боксе: mv stage-canonical → canonical, swap index.jsonl,
 # rm library.sqlite, перезапуск python3 /data/server.py (пересоберёт sqlite)
+# проверка бокса (x-db-key обязателен):
+#   curl -s -H "x-db-key: <ключ>" https://<box>/stats        # должно быть 115142 games
+#   curl -s -H "x-db-key: <ключ>" https://<box>/g/<alias-id> # PGN выжившей партии
 ./node_modules/.bin/wrangler deploy              # meta.json — статический ассет
+# проверка прода: ETag /data/meta.json изменился; /app/ открывается,
+# ?game=<alias> и ?game=<хранитель> грузят партию без ошибок в консоли
 sail box pause sb_...
 ```
 

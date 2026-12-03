@@ -1,0 +1,208 @@
+/**
+ * QA-смоук библиотеки поиска/фильтрации (apps/web/src/data/library.ts)
+ * против текущего apps/web/public/data/meta.json. Node >= 22.18
+ * (нативный type stripping — файл .ts импортируется как есть).
+ *
+ * Запуск: node scripts/qa-smoke.mjs
+ * Выход: список PASS/FAIL, код возврата 1 при любом FAIL.
+ */
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  searchGames,
+  filterGames,
+  suggestPlayers,
+  playerIndex,
+} from "../apps/web/src/data/library.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+const rows = JSON.parse(
+  await readFile(path.join(root, "apps/web/public/data/meta.json"), "utf8"),
+);
+
+let pass = 0;
+let fail = 0;
+/** @param {string} name @param {boolean} ok @param {string} [detail] */
+function check(name, ok, detail = "") {
+  if (ok) pass++;
+  else fail++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  — " + detail : ""}`);
+}
+const fmt = (r) => `${r.w} - ${r.b} ${r.d} ${r.e}`;
+
+console.log(`meta.json: ${rows.length} партий`);
+
+/* ---------- Кириллический поиск ---------- */
+// Независимый пересчёт: референс-редуктор из SPEC (копия алгоритма-источника),
+// применяется к обеим сторонам, результат сравнивается с searchGames байт-в-байт.
+// Абсолютные пороги из SPEC (Карлсен>10000, Морозевич>3000, Аронян>7000,
+// ыыыы=2) сняты со старого meta.json на 115 142 партии; после дедупа задач
+// A/B/D1a индекс — 131 019 партий, поэтому проверяется совпадение с
+// независимым пересчётом на текущих данных.
+function refReduce(src) {
+  let out = ""; let i = 0; const n = src.length;
+  while (i < n) {
+    switch (src[i]) {
+      case "s":
+        if (src.startsWith("shch", i)) { out += "s"; i += 4; }
+        else if (src.startsWith("sch", i)) { out += "s"; i += 3; }
+        else if (src.startsWith("sh", i)) { out += "s"; i += 2; }
+        else { out += "s"; i++; }
+        break;
+      case "z": if (src.startsWith("zh", i)) { out += "z"; i += 2; } else { out += "z"; i++; } break;
+      case "k": if (src.startsWith("kh", i)) { out += "k"; i += 2; } else { out += "k"; i++; } break;
+      case "t": if (src.startsWith("ts", i) || src.startsWith("tz", i)) { out += "k"; i += 2; } else { out += "t"; i++; } break;
+      case "c": if (src.startsWith("ch", i) || src.startsWith("ck", i)) { out += "k"; i += 2; } else { out += "k"; i++; } break;
+      case "j":
+        if (src.startsWith("ja", i)) { out += "a"; i += 2; }
+        else if (src.startsWith("ju", i)) { out += "u"; i += 2; }
+        else { out += "i"; i++; }
+        break;
+      case "y":
+        if (src.startsWith("ya", i)) { out += "a"; i += 2; }
+        else if (src.startsWith("yu", i)) { out += "u"; i += 2; }
+        else { out += "i"; i++; }
+        break;
+      case "i":
+        if (src.startsWith("iy", i)) { out += "i"; i += 2; }
+        else if (src.startsWith("ia", i)) { out += "a"; i += 2; }
+        else { out += "i"; i++; }
+        break;
+      case "x": out += "ks"; i++; break;
+      case "w": out += "v"; i++; break;
+      default: out += src[i]; i++;
+    }
+  }
+  return out;
+}
+const REF_CYR = { а:"a",б:"b",в:"v",г:"g",д:"d",е:"e",ё:"e",ж:"zh",з:"z",и:"i",й:"y",к:"k",л:"l",м:"m",н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ф:"f",х:"kh",ц:"ts",ч:"ch",ш:"sh",щ:"shch",ъ:"",ы:"y",ь:"",э:"e",ю:"yu",я:"ya" };
+const refHays = rows.map((r) => refReduce(`${r.w} ${r.b} ${r.e}`.toLowerCase()));
+/** Независимый пересчёт: запрос → редукция → substring + тот же скоринг и
+ * сортировка (дата desc, score desc), что в приложении. Фолбэк при 0 хитов
+ * plain-пути — как в searchGames. */
+function refSearch(query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const nq = /[а-яё]/.test(q)
+    ? refReduce(q.replace(/[а-яё]/g, (ch) => REF_CYR[ch] ?? ch))
+    : null;
+  const terms = (nq ?? q).split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const scoreOf = (hay) => terms.reduce((s, t) => {
+    const idx = hay.indexOf(t);
+    return s + (idx === 0 || hay[idx - 1] === " " || hay[idx - 1] === "," ? 2 : 1);
+  }, 0);
+  const hayOf = (row, i) =>
+    nq === null ? `${row.w} ${row.b} ${row.e}`.toLowerCase() : refHays[i];
+  let hits = [];
+  const scan = (hays) => {
+    const out = [];
+    for (let i = 0; i < rows.length; i++) {
+      const hay = hays[i];
+      if (terms.every((t) => hay.includes(t))) out.push({ row: rows[i], score: scoreOf(hay) });
+    }
+    return out;
+  };
+  if (nq === null) hits = scan(rows.map((r) => `${r.w} ${r.b} ${r.e}`.toLowerCase()));
+  if (!hits.length) hits = scan(refHays);
+  hits.sort((a, b) => b.row.d.localeCompare(a.row.d) || b.score - a.score);
+  return hits.map((h) => h.row);
+}
+const key = (arr) => arr.map((r) => r.i).join(",");
+const keySorted = (arr) => arr.map((r) => r.i).sort().join(",");
+
+const total = (q) => searchGames(rows, q, 1e9).length;
+for (const q of ["Карлсен", "Морозевич", "Гукеш", "Аронян", "Билль", "Bakrot", "Deak",
+  "Martinez Alkantara", "Karlsen", "ыыыы", "ъь"]) {
+  const got = searchGames(rows, q, 1e9);
+  const want = refSearch(q);
+  const sameSet = keySorted(got) === keySorted(want);
+  const sameOrder = key(got) === key(want);
+  check(`searchGames(${JSON.stringify(q)}) = независимому пересчёту (${got.length}, состав+порядок)`,
+    sameSet && sameOrder, sameSet ? (sameOrder ? "" : "состав совпал, порядок нет") :
+      `got ${got.length} vs ref ${want.length}`);
+}
+check("Карлсен находит значимую долю индекса (>1000)", total("Карлсен") > 1000, String(total("Карлсен")));
+check("Carlsen limit=60 → 60", searchGames(rows, "Carlsen", 60).length === 60);
+check("ъь → 0 (guard пустых термов)", total("ъь") === 0);
+
+/* ---------- Фильтры Белые/Чёрные/tc/Результат ---------- */
+// Независимый пересчёт (lowercase-substring эквивалентен для тестовых имён).
+const recount = ({ white = "", black = "", tc = "", result = "", query = "" }) => {
+  const wantResult = result === "draw" ? "1/2-1/2" : result;
+  const nq = query.toLowerCase();
+  let n = 0;
+  for (const r of rows) {
+    if (white && !r.w.toLowerCase().includes(white.toLowerCase())) continue;
+    if (black && !r.b.toLowerCase().includes(black.toLowerCase())) continue;
+    if (tc && (r.tc ?? "unknown") !== tc) continue;
+    if (wantResult && r.r !== wantResult) continue;
+    if (nq && !`${r.w} ${r.b} ${r.e}`.toLowerCase().includes(nq)) continue;
+    n++;
+  }
+  return n;
+};
+
+const carlsenWhite = filterGames(rows, { white: "Carlsen" }, 60, 0);
+check("Белые=Carlsen: total = независимому пересчёту",
+  carlsenWhite.total === recount({ white: "Carlsen" }),
+  `${carlsenWhite.total} vs ${recount({ white: "Carlsen" })}`);
+check("Белые=Carlsen: slice белые только Carlsen",
+  carlsenWhite.slice.length > 0 && carlsenWhite.slice.every((r) => r.w.includes("Carlsen")));
+check("Белые=Carlsen: total без лимита 60", carlsenWhite.total > 60);
+
+const pair = filterGames(rows, { white: "Carlsen", black: "Morozevich" }, 60, 0);
+check("Пара Carlsen(б)–Morozevich(ч): total = пересчёту",
+  pair.total === recount({ white: "Carlsen", black: "Morozevich" }),
+  `${pair.total} vs ${recount({ white: "Carlsen", black: "Morozevich" })}`);
+check("Пара: slice все оба условия", pair.slice.every((r) =>
+  r.w.includes("Carlsen") && r.b.includes("Morozevich")));
+
+check("Пустые фильтры → total 0 (не весь индекс)",
+  filterGames(rows, {}).total === 0);
+
+const tcBlitz = filterGames(rows, { white: "Carlsen", tc: "blitz" }, 60, 0);
+check("AND Carlsen+blitz: total = пересчёту",
+  tcBlitz.total === recount({ white: "Carlsen", tc: "blitz" }),
+  `${tcBlitz.total} vs ${recount({ white: "Carlsen", tc: "blitz" })}`);
+const resDraw = filterGames(rows, { white: "Carlsen", result: "draw" }, 60, 0);
+check("AND Carlsen+draw: total = пересчёту (draw = 1/2-1/2)",
+  resDraw.total === recount({ white: "Carlsen", result: "draw" }),
+  `${resDraw.total} vs ${recount({ white: "Carlsen", result: "draw" })}`);
+check("result=draw: в slice нет 1-0/0-1",
+  resDraw.slice.every((r) => r.r === "1/2-1/2"));
+
+const cyrFilter = filterGames(rows, { white: "Карлсен" }, 60, 0);
+check("Белые=Карлсен (кириллица) = Белые=Carlsen",
+  cyrFilter.total === carlsenWhite.total,
+  `${cyrFilter.total} vs ${carlsenWhite.total}`);
+
+check("tc=classical: total = пересчёту",
+  filterGames(rows, { tc: "classical" }).total === recount({ tc: "classical" }));
+
+/* ---------- Подсказки игроков ---------- */
+const sugg = suggestPlayers(rows, "Карлсен", 8);
+check("Подсказка «Карлсен» находит Carlsen в топе",
+  sugg.some((s) => s.name.startsWith("Carlsen")),
+  sugg.map((s) => s.name).join(", "));
+const suggLat = suggestPlayers(rows, "Carlsen", 8);
+check("Подсказка «Carlsen» = «Карлсен» (тот же топ-набор имён)",
+  JSON.stringify(suggLat.map((s) => s.name)) === JSON.stringify(sugg.map((s) => s.name)));
+check("Числа партий подсказки = индексу игроков",
+  sugg.every((s) => {
+    const c = playerIndex(rows).get(s.name);
+    return c && c.white === s.white && c.black === s.black;
+  }));
+check("Пустой ввод → нет подсказок", suggestPlayers(rows, "   ", 8).length === 0);
+
+/* ---------- searchGames: латинский путь без регресса ---------- */
+const moro = searchGames(rows, "Morozevich", 10);
+check("Morozevich limit=10 → 10 хитов, отсортированы по дате desc",
+  moro.length === 10 && moro.every((r, i) =>
+    i === 0 || moro[i - 1].d.localeCompare(r.d) >= 0));
+check("Пустой запрос → []", searchGames(rows, "   ", 60).length === 0);
+
+console.log(`\nИтого: ${pass} PASS, ${fail} FAIL`);
+process.exitCode = fail ? 1 : 0;

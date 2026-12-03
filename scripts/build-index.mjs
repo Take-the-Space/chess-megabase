@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+/**
+ * build-index.mjs — пайплайн чистки данных chess-megabase (задача A).
+ *
+ * Вход:  .data-source/*.pgn (24 коллекции) + .data-source/index.jsonl (115 142 строки)
+ * Выход: .data-out/canonical/*.pgn, .data-out/index.jsonl, .data-out/meta.json, .data-out/report.json
+ *
+ * Шаги: канонизация имён (scripts/players.json: manual → no-comma → федерации →
+ * авто-префикс-слияние) → дедупликация (canonical w|b|d + sha256 нормализованного
+ * movetext) → перезапись [White]/[Black] в телах → пересборка файлов/индекса/meta.
+ *
+ * Запуск: node scripts/build-index.mjs
+ */
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = path.join(ROOT, ".data-source");
+const OUT = path.join(ROOT, ".data-out");
+const glossary = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "players.json"), "utf8"));
+
+// ---------- 1. Вход ----------
+const rows = fs.readFileSync(path.join(SRC, "index.jsonl"), "utf8")
+  .trim().split("\n").map((l) => JSON.parse(l));
+const srcCache = new Map();
+function readSrc(name) {
+  if (!srcCache.has(name)) srcCache.set(name, fs.readFileSync(path.join(SRC, name), "latin1"));
+  return srcCache.get(name);
+}
+function bodyOf(r) {
+  return readSrc(r.src).slice(r.off, r.off + r.len);
+}
+
+// ---------- 2. Канонизация имён ----------
+const FEDS = new Set(("ALG AND ANG ARG ARM AUS AUT AZE BAH BAN BAR BLR BEL BER BOL BIH BOT BRA BRN BUL CAM CAN CHI CHN COL CRC CRO CUB CYP CZE DEN DOM ECU EGY ENG ESA ESP EST FIJ FIN FRA GEO GER GHA GRE GUA GUY HKG HON HUN INA IND IRI IRL IRQ ISL ISR ITA JAM JOR JPN KAZ KGZ KUW LAO LAT LBA LBN LIB LTU LUX MAC MAR MAS MDA MEX MGL MNC MNE MYA NAM NED NCI NZL NIG NOR PAK PAN PAR PER PHI POL POR PUR QAT ROU RUS SCA SCO SEY SGP SIN SKN SLO SRB SRI SUD SUI SVK SVN SWE SYR TAN THA TPE TTO TUN TUR TKM UAE UKR USA UZB VIE WAL YEM RSA ZAM ZIM WLS IOM JCI FCC").match(/[A-Z]{3}/g));
+
+const normGiven = (s) => s.toLowerCase().replace(/[.\s]/g, "").replace(new RegExp(`(${[...FEDS].join("|")})$`), "");
+const surnameOf = (n) => (n.includes(",") ? n.slice(0, n.indexOf(",")) : n).trim().toLowerCase();
+const givenOf = (n) => (n.includes(",") ? n.slice(n.indexOf(",") + 1) : n).trim();
+
+const counts = new Map();
+for (const r of rows) for (const n of [r.w, r.b]) counts.set(n, (counts.get(n) || 0) + 1);
+const allNames = [...counts.keys()];
+const manual = glossary.manual || {};
+const keepSet = new Set(Object.values(glossary.noCommaKeep).flat());
+
+function canonicalizeNoComma(n) {
+  if (n.includes(",") || manual[n] || keepSet.has(n)) return n;
+  if (!n.includes(" ")) return n; // однотокенные не трогаем
+  const first = n.split(/\s+/)[0];
+  if (/\d/.test(first)) return n;
+  if (/^[A-Z0-9]+$/.test(first) && first.length >= 2) return n; // капс: движок/акроним
+  if (/^Comp\b/.test(n)) return n;
+  if (/[\/_.]/.test(n)) return n;
+  return `${first}, ${n.slice(first.length).trim()}`;
+}
+
+// --- шаг A: manual + no-comma + федерации ---
+const stepA = new Map();
+for (const n of allNames) {
+  let x = n in manual ? manual[n] : canonicalizeNoComma(n);
+  x = x.replace(/\s+([A-Z]{3})$/, (m, f) => (FEDS.has(f) ? "" : m)).trimEnd();
+  // Канонический формат «Фамилия,Имя» (без пробела после запятой) — как в
+  // исходных данных: tidyName/normalizeName приложения сравнивают имена без
+  // пробела после запятой, иначе фильтр «Carlsen, Magnus» не матчится.
+  x = x.replace(/,\s+/g, ",");
+  stepA.set(n, x);
+}
+
+// --- шаг B: авто-слияние по префиксам внутри фамилии ---
+const bySurname = new Map();
+for (const n of allNames) {
+  const c = stepA.get(n);
+  if (/[:/]/.test(c)) continue; // составные имена не сливаются
+  const s = surnameOf(c);
+  if (!bySurname.has(s)) bySurname.set(s, []);
+  bySurname.get(s).push(n);
+}
+const canon = new Map(); // raw -> final
+const mergeGroups = []; // {surname, canonical, members:[{name,count}]}
+for (const [sur, members] of bySurname) {
+  const par = new Map(members.map((m) => [m, m]));
+  const find = (x) => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+  const uni = (a, b) => { a = find(a); b = find(b); if (a !== b) par.set(a, b); };
+  for (let i = 0; i < members.length; i++) for (let j = 0; j < members.length; j++) {
+    if (i === j) continue;
+    const a = normGiven(givenOf(stepA.get(members[i])));
+    const b = normGiven(givenOf(stepA.get(members[j])));
+    if (a && a.length <= 2 && a !== b && b.startsWith(a)) uni(members[i], members[j]);
+  }
+  const clusters = new Map();
+  for (const m of members) {
+    const r = find(m);
+    if (!clusters.has(r)) clusters.set(r, []);
+    clusters.get(r).push(m);
+  }
+  for (const cl of clusters.values()) {
+    if (cl.length < 2) { canon.set(cl[0], stepA.get(cl[0])); continue; }
+    const gv = (n) => normGiven(givenOf(stepA.get(n)));
+    const maximals = [...new Set(cl.filter((n) => !cl.some((m) => m !== n && gv(n) !== gv(m) && gv(m).startsWith(gv(n)) && gv(n).length <= gv(m).length)).map(gv))];
+    if (maximals.length !== 1) { // неоднозначно — оставляем как есть
+      for (const n of cl) canon.set(n, stepA.get(n));
+      continue;
+    }
+    const sorted = [...cl].sort((a, b) => (counts.get(b) - counts.get(a))
+      || (givenOf(stepA.get(a)).startsWith(" ") ? -1 : givenOf(stepA.get(b)).startsWith(" ") ? 1 : 0)
+      || stepA.get(a).localeCompare(stepA.get(b)));
+    const winner = stepA.get(sorted[0]);
+    for (const n of cl) canon.set(n, winner);
+    mergeGroups.push({ surname: sur, canonical: winner, members: cl.map((n) => ({ name: n, count: counts.get(n) })) });
+  }
+}
+// Имена, исключённые из группировки (с ":" или "/"), остаются как есть
+for (const n of allNames) if (!canon.has(n)) canon.set(n, stepA.get(n));
+
+// Пиновка якорей обеспечивается manual-мэпом (все варианты якорей перечислены явно);
+
+// ---------- 3. Дедупликация ----------
+function normMovetext(body) {
+  const i = body.indexOf("\n\n");
+  let mv = (i >= 0 ? body.slice(i + 2) : body).replace(/\r/g, "").trim();
+  mv = mv.replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/, "");
+  return mv.replace(/\s+/g, " ");
+}
+const seen = new Map(); // key -> kept id
+const groupOf = new Map(); // kept id -> [ids]
+for (const r of rows) {
+  const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(normMovetext(bodyOf(r))).digest("hex")}`;
+  if (seen.has(key)) {
+    const kept = seen.get(key);
+    if (!groupOf.has(kept)) groupOf.set(kept, [kept]);
+    groupOf.get(kept).push(r.id);
+  } else seen.set(key, r.id);
+}
+const keptIds = new Set(seen.values());
+const aliasTo = new Map(); // removed id -> kept id
+for (const [kept, group] of groupOf) {
+  const sorted = [...group].sort();
+  const winner = sorted[0];
+  if (winner !== kept) { // переназначаем хранителя на лексикографически минимальный id
+    keptIds.delete(kept); keptIds.add(winner);
+    seen.forEach((v, k) => { if (v === kept) seen.set(k, winner); });
+    groupOf.delete(kept); groupOf.set(winner, group);
+  }
+  for (const id of groupOf.get(winner)) if (id !== winner) aliasTo.set(id, winner);
+}
+
+// ---------- 4. Перезапись PGN и пересборка ----------
+// Тела PGN читаются как latin1, но некоторые имена в index.jsonl содержат
+// Unicode-пунктуацию (U+201A и т.п.), чей cp1252-байт < 0x100. Чтобы байты
+// в файле остались прежними, при вставке имён кодируем их обратно в cp1252.
+const CP1252 = { "\u20AC": "\x80", "\u201A": "\x82", "\u0192": "\x83", "\u201E": "\x84", "\u2026": "\x85", "\u2020": "\x86", "\u2021": "\x87", "\u02C6": "\x88", "\u2030": "\x89", "\u0160": "\x8A", "\u2039": "\x8B", "\u0152": "\x8C", "\u017D": "\x8E", "\u2018": "\x91", "\u2019": "\x92", "\u201C": "\x93", "\u201D": "\x94", "\u2022": "\x95", "\u2013": "\x96", "\u2014": "\x97", "\u02DC": "\x98", "\u2122": "\x99", "\u0161": "\x9A", "\u203A": "\x9B", "\u0153": "\x9C", "\u017E": "\x9E", "\u0178": "\x9F" };
+const toCp1252 = (s) => s.replace(/[\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]/g, (c) => CP1252[c]);
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(path.join(OUT, "canonical"), { recursive: true });
+
+const anchorOrder = Object.keys(glossary.anchors).filter((k) => !k.startsWith("$")).sort();
+const keptBySrc = new Map();
+for (const r of rows) if (keptIds.has(r.id)) {
+  if (!keptBySrc.has(r.src)) keptBySrc.set(r.src, []);
+  keptBySrc.get(r.src).push(r);
+}
+const newLoc = new Map(); // id -> {src,off,len}
+const anchorFileRows = new Map(); // anchor prefix -> count (до/после)
+const anchorBefore = new Map();
+for (const r of rows) {
+  const a = r.id.split("-")[0];
+  anchorBefore.set(a, (anchorBefore.get(a) || 0) + 1);
+}
+for (const src of [...srcCache.keys()].sort()) {
+  const list = (keptBySrc.get(src) || []).sort((a, b) => a.id.localeCompare(b.id));
+  let buf = "";
+  for (const r of list) {
+    let body = bodyOf(r);
+    body = body.replace(/\[White "[^"]*"\]/, `[White "${toCp1252(canon.get(r.w))}"]`);
+    body = body.replace(/\[Black "[^"]*"\]/, `[Black "${toCp1252(canon.get(r.b))}"]`);
+    newLoc.set(r.id, { src, off: buf.length, len: body.length });
+    buf += body;
+  }
+  fs.writeFileSync(path.join(OUT, "canonical", src), Buffer.from(buf, "latin1"));
+}
+
+// index.jsonl: сохранённые + алиасы
+const indexOut = [];
+for (const r of rows) if (keptIds.has(r.id)) {
+  const loc = newLoc.get(r.id);
+  indexOut.push({ id: r.id, src: loc.src, off: loc.off, len: loc.len, w: canon.get(r.w), b: canon.get(r.b), we: r.we, be: r.be, r: r.r, d: r.d, e: r.e, s: r.s, eco: r.eco, plies: r.plies });
+}
+for (const [alias, kept] of [...aliasTo].sort((a, b) => a[0].localeCompare(b[0]))) {
+  const kr = rows.find((r) => r.id === kept);
+  const loc = newLoc.get(kept);
+  indexOut.push({ id: alias, src: loc.src, off: loc.off, len: loc.len, w: canon.get(kr.w), b: canon.get(kr.b), we: kr.we, be: kr.be, r: kr.r, d: kr.d, e: kr.e, s: kr.s, eco: kr.eco, plies: kr.plies });
+}
+fs.writeFileSync(path.join(OUT, "index.jsonl"), indexOut.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+// meta.json: только уникальные, порядок как в текущем (якорь → id)
+const metaOut = [];
+for (const a of anchorOrder) {
+  for (const r of rows) {
+    if (!keptIds.has(r.id) || r.id.split("-")[0] !== a) continue;
+    metaOut.push({ i: r.id, w: canon.get(r.w), b: canon.get(r.b), r: r.r, d: r.d, e: r.e, eco: r.eco, p: r.plies });
+  }
+}
+
+// Сontrol-проверки
+const idSet = new Set(indexOut.map((r) => r.id));
+if (idSet.size !== indexOut.length) throw new Error("index.jsonl: дубликаты id");
+if (metaOut.some((m) => !idSet.has(m.i))) throw new Error("meta.json: id нет в index.jsonl");
+if (metaOut.length !== keptIds.size) throw new Error("meta/index count mismatch");
+
+fs.writeFileSync(path.join(OUT, "meta.json"), JSON.stringify(metaOut));
+
+// ---------- 5. Отчёт ----------
+const anchorAfter = new Map();
+for (const m of metaOut) {
+  const a = m.i.split("-")[0];
+  anchorAfter.set(a, (anchorAfter.get(a) || 0) + 1);
+}
+const report = {
+  generatedAt: new Date().toISOString(),
+  totals: {
+    inputRows: rows.length,
+    uniqueGames: keptIds.size,
+    aliases: aliasTo.size,
+    metaRows: metaOut.length,
+    nameVariantsBefore: allNames.length,
+    nameVariantsAfter: new Set([...canon.values()]).size,
+    autoMergeGroups: mergeGroups.length,
+  },
+  perAnchor: anchorOrder.map((a) => ({
+    anchor: a,
+    canonical: glossary.anchors[a],
+    rowsBefore: anchorBefore.get(a) || 0,
+    rowsAfter: anchorAfter.get(a) || 0,
+    duplicatesRemoved: (anchorBefore.get(a) || 0) - (anchorAfter.get(a) || 0),
+  })),
+  merges: mergeGroups.sort((x, y) => x.surname.localeCompare(y.surname)),
+};
+fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 1));
+
+console.log("input rows:", rows.length);
+console.log("unique games:", keptIds.size, "| aliases:", aliasTo.size);
+console.log("name variants:", allNames.length, "->", new Set([...canon.values()]).size);
+console.log("auto-merge groups:", mergeGroups.length);
+console.log("per-anchor before -> after:");
+for (const a of anchorOrder) console.log(`  ${a}: ${anchorBefore.get(a) || 0} -> ${anchorAfter.get(a) || 0}`);

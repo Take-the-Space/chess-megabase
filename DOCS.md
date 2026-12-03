@@ -132,3 +132,66 @@ npx wrangler deploy
   запросы с ними ищутся только по латинской части.
 - Тела партий доступны, только пока Sailbox-библиотека проснулась; после долгого
   простоя первая загрузка партии занимает время на пробуждение.
+
+---
+
+# Пайплайн чистки данных (задача A)
+
+## Что делает `scripts/build-index.mjs`
+
+Однокомандный пайплайн без зависимостей (Node ≥ 18), ~18 секунд:
+
+1. **Вход**: `.data-source/*.pgn` (24 исходные коллекции, снятые с бокса
+   `/data/canonical`) и `.data-source/index.jsonl` (115 142 строки
+   `{id,src,off,len,w,b,we,be,r,d,e,s,eco,plies}`).
+2. **Канонизация имён** по глоссарию `scripts/players.json`:
+   - `manual` — ручные решения по якорям и неоднозначным группам;
+   - беззапятые имена («Ding Liren») → «ПервыйТокен,Остальное», кроме
+     `noCommaKeep` (движки, команды, онлайн-хэндлы);
+   - отрезание суффиксов федераций (CHN/NED/GER/…);
+   - авто-слияние префиксов внутри одной фамилии (784 группы, например
+     «Kramnik,V» → «Kramnik,Vladimir»); имена с `:`/`/` не сливаются;
+   - канонический формат — «Фамилия,Имя» **без пробела** после запятой
+     (`x.replace(/,\s+/g, ",")`): именно так `tidyName`/`normalizeName`
+     приложения сравнивают имена, иначе фильтр ломается.
+3. **Дедупликация**: ключ `canonical(W)|canonical(B)|Date|sha256(movetext)`;
+   хранитель — лексикографически минимальный id; удалённые id пишутся в
+   `index.jsonl` как алиасы (тот же `src/off/len`). 17 573 дубля, все
+   кросс-файловые; уникальных партий — 97 569.
+4. **Выход** (`.data-out/`): `canonical/*.pgn` (тела байт-в-байт равны
+   исходникам, кроме тегов `[White]/[Black]`; не-ASCII имена кодируются
+   обратно в cp1252), `index.jsonl` (97 569 + 17 573 алиаса = 115 142 строк),
+   `meta.json` (97 569 строк), `report.json` (числа до/после по якорям,
+   слитые группы имён).
+
+## Как задеплоить результат
+
+```bash
+node scripts/build-index.mjs                     # пересборка (.data-out/)
+cp .data-out/meta.json apps/web/public/data/meta.json
+pnpm --filter web build && ./node_modules/.bin/tsc -p apps/web/tsconfig.check.json
+sail box resume sb_15ca5b18-9463-491a-81ae-07f260ec300e
+sail box cp -r --user 0:0 .data-out/canonical sb_...:/data/stage-canonical
+sail box cp --user 0:0 .data-out/index.jsonl sb_...:/data/index.new.jsonl
+# на боксе: mv stage-canonical → canonical, swap index.jsonl,
+# rm library.sqlite, перезапуск python3 /data/server.py (пересоберёт sqlite)
+./node_modules/.bin/wrangler deploy              # meta.json — статический ассет
+sail box pause sb_...
+```
+
+## Фолбэк алиасов на фронтенде
+
+meta.json содержит только уникальные id; старые ссылки `?game=<alias>` на
+удалённые дубликаты обслуживает `LibraryApp.pickAliasGame`: id нет в
+meta.json → тело партии берётся с бокса по алиасу, метаданные собираются из
+заголовков PGN. Функции `library.ts` (searchGames/suggestPlayers/filterGames)
+не изменялись — канонизацию выполняют данные.
+
+## Результат чистки
+
+97 569 уникальных партий из 115 142 (−17 573 дубля); варианты имён
+9 277 → 8 403. Числа до→после по всем 24 якорям — в `.data-out/report.json`.
+Смоук на проде: подсказка «Карлсен» 7 819, фильтр Белые=«Carlsen, Magnus»
+3 959 = строкам meta; Белые=«Anand,Viswanathan» 2 160 счётчика = 2 158
+строк + 2 командные игры Pro-Biz Cup (составное имя
+«Anand,Viswanathan:Borgialli,Mihail Harasic», substring-семантика фильтра).

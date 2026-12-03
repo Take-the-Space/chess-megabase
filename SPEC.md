@@ -493,3 +493,78 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
   kramnik, morozevich, polgarj, svidler, tal) — нет верифицированных
   chess.com-аккаунтов и матчей Elo≥2500 в дампах. TWIC (~2 MB/нед) — запасной
   канал OTB, не включён (ТЗ предписывает lichess dumps).
+
+---
+
+# Задача C: tc (контроль времени) + фильтр tc + читаемость второй строки
+
+## Цель
+Пользователь: «метаданные в выдачу (год, результат, ивент), обязательно фильтр
+по контролю времени». Вторая строка выдачи (турнир · год · ECO · результат)
+бледная и нечитаемая.
+
+## C1. Классификация tc (пайплайн)
+- Поле `tc` в каждой строке meta.json: "classical"|"rapid"|"blitz"|"bullet"|"unknown".
+- Порядок классификации (scripts/build-index.mjs + scripts/tc-map.json):
+  1. Реальный TimeControl: scripts/tc-broadcast.json (id → raw TC) для
+     broadcast-строк — backfill-tc.mjs матчит тела с lichess dumps по
+     нормализованному movetext+именам+результату (284/483, конфликтов 0).
+     seconds = base*60 + 40*inc.
+  2. chess.com-категория: e = «Chess.com online (bullet|blitz|rapid)» — 1-в-1.
+  3. exact-оверрайды tc-map.exact (Knockout Combined → unknown).
+  4. patterns tc-map.patterns по s (URL, для broadcast/chess.com-URL) и e,
+     приоритет как в файле.
+  5. patternsAfter (simul/correspondence → unknown).
+  6. default: classical (pgnmentor-коллекции — отобранные OTB-события).
+- Пороги (tc-map.thresholds): seconds ≤ 180 → bullet; ≤ 550 → blitz;
+  ≤ 3600 → rapid; иначе classical. Примеры: 1+1=100 bullet, 3+0=180 blitz,
+  5+1=340 blitz, 10+0=600 rapid, 15+10=1300 rapid, 45+30=3900 classical.
+- Обоснования (проверено): Speed Chess Championship = 90 мин 5+1 + 60 мин 3+1
+  + 30 мин 1+1 → большинство блиц («chess.com Speed» → blitz; «1m+1spm 2017»
+  → bullet). Esports World Cup = 10+0 → rapid. CGC/PRO League = 15+2 → rapid.
+  Total Chess Pilot: группы 45+30 classical, Blitz Tiebreaker 3+2 blitz,
+  Knockout Combined смешанный → unknown. Amber Blindfold/Rapid → rapid.
+  Abu Dhabi Masters Online → rapid 25+10. GCL → rapid (~20 мин).
+- Дедуп-ключ НЕ включает tc (алиасы наследуют tc хранителя).
+- index.jsonl НЕ расширяется (бокс не трогаем): tc попадает только в meta.json.
+- Распределение (153 052 строк): classical 71 438 (46.68%), blitz 52 934
+  (34.59%), rapid 23 891 (15.61%), bullet 4 057 (2.65%), unknown 732 (0.48%:
+  Knockout Combined 261 + simuls 471). unknown ≪ 10% — цель достигнута.
+- Смоук-проверки: Corus/Corus A/Linares/FIDE WCh KO/Tal Memorial/World Cup/
+  олимпиады/TCh-RUS → classical; World Blitz*/GCT Blitz*/Titled Tue/Arena/
+  Banter Blitz/Junior Speed/SpeedChess → blitz; Bullet Chess Winners/
+  «Speed 1m+1spm» → bullet; Amber Blindfold/Rapid, World Rapid*, Meltwater/
+  Airthings/FTX/Legends/Carlsen Inv/Skilling/CGC/PRO League/EWC/GCL → rapid.
+
+## C2. UI-фильтр tc
+- Сегмент-контрол: Все / Классика / Рапид / Блиц / Буллет — рядом с Белые/Чёрные.
+- AND с остальными фильтрами; честный счётчик (пересчёт с учётом других фильтров);
+  URL ?tc=blitz (восстановление и шаринг).
+
+## C3. Читаемость второй строки
+- text-faint (#63737f) → muted (#94a7b4) локальным классом (контраст на panel-2 ≥ 4.5:1), размер ≥ 12px.
+- Результат — нейтральный моно-бейдж с бордером (НЕ цветной «победа/поражение»).
+- Бейдж tc в той же строке: Классика / Рапид / Блиц / Буллет (unknown — не показывать).
+- 360px: строки не слипаются.
+- Сканер avoid-ai-design (scripts/detect.mjs apps/web/src packages/ui/src)
+  до/после: 0 новых P0/P1.
+
+## C4. Фильтр результата (решение архитектора: включить)
+1–0 / 0–1 / ничья — тот же механизм, что tc, сегмент рядом. Если UI перегружается
+на мобильном — перенос в «ещё фильтры», но в UI входит.
+
+## C5. QA
+- build + tsc; Node-смоук порогов и событий (см. C1); Playwright E2E локально
+  и на проде: сегмент кликается, счётчик честный, AND, ?tc= восстанавливается,
+  360px, консоль чистая. e2e-filters.mjs — динамика вместо хардкода 5422/32.
+
+## C6. Деплой
+cp .data-out/meta.json apps/web/public/data/meta.json && pnpm --filter web build
+&& npx tsc -p apps/web/tsconfig.check.json && wrangler deploy. Прод-проверки:
+ETag meta обновился, IndexedDB инвалидируется, прод-фильтры работают.
+
+## Приёмка
+- tc в meta.json, распределение как выше, unknown ≤ 10%.
+- Фильтр tc + результата работает, счётчик честный, URL-параметр живёт.
+- Вторая строка читаема (контраст ≥ 4.5:1), бейджи нейтральные, 360px ок.
+- 0 новых P0/P1 от avoid-ai-design; прод задеплоен, ETag сменился.

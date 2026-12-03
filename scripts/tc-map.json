@@ -1,0 +1,77 @@
+{
+  "_comment": "Задача C: карта классификации контроля времени. Порядок: 1) реальный TimeControl из tc-broadcast.json (broadcast-строки), 2) chess.com-категория из e, 3) patterns по s (URL) для broadcast/URL-строк, 4) patterns по e, 5) default. seconds = base*60 + 40*inc; <=180 bullet, <=550 blitz, <=3600 rapid, иначе classical.",
+  "thresholds": {
+    "bulletMax": 180,
+    "blitzMax": 550,
+    "rapidMax": 3600
+  },
+  "patterns": [
+    [
+      "\\bbullet\\b|1m\\+1spm",
+      "bullet"
+    ],
+    [
+      "\\brelampago\\b",
+      "blitz"
+    ],
+    [
+      "\\bg5\\b",
+      "blitz"
+    ],
+    [
+      "\\bblitz\\b|\\bbl\\b.*team|world bl team",
+      "blitz"
+    ],
+    [
+      "speed|titled|arena",
+      "blitz"
+    ],
+    [
+      "\\bblindfold\\b",
+      "rapid"
+    ],
+    [
+      "rapid|rapido|rapids",
+      "rapid"
+    ],
+    [
+      "pro league|global chess|cgc|esports world cup|chess960|960",
+      "rapid"
+    ],
+    [
+      "meltwater|chessable|champions chess tour|legends of chess|carlsen inv|airthings|skilling|ftx|chess\\.com classic|aimchess",
+      "rapid"
+    ],
+    [
+      "banter",
+      "blitz"
+    ],
+    [
+      "showdown",
+      "rapid"
+    ],
+    [
+      "online|internet",
+      "rapid"
+    ],
+    [
+      "4ncl|division honor|olymp\\b|absoluto",
+      "classical"
+    ]
+  ],
+  "default": "classical",
+  "_default_note": "Оставшиеся unmatched — pgnmentor-коллекции отобранных OTB-событий (Corus, Linares, WCh, олимпиады и т.п.), кроме simuls (486 строк) — они матчатся в unknown через pattern ниже.",
+  "patternsAfter": [
+    [
+      "simul",
+      "unknown"
+    ],
+    [
+      "correspondence",
+      "unknown"
+    ]
+  ],
+  "exact": {
+    "2026 Total Chess World Championship Tour Pilot Knockout Combined": "unknown"
+  }
+}

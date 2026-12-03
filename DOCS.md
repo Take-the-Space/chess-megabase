@@ -228,3 +228,74 @@ meta.json → тело партии берётся с бокса по алиас
 3 959 = строкам meta; Белые=«Anand,Viswanathan» 2 160 счётчика = 2 158
 строк + 2 командные игры Pro-Biz Cup (составное имя
 «Anand,Viswanathan:Borgialli,Mihail Harasic», substring-семантика фильтра).
+
+# Задача B: расширение базы — новые якоря + свежие партии (2026-07…2026-12)
+
+## Источники данных и лицензии
+
+| Источник | Что | Лицензия / условия |
+|---|---|---|
+| pgnmentor.com | полные карьеры 10 новых якорей (как старые 24 коллекции) | free for personal use — источник указывается здесь; коммерческое использование недопустимо |
+| database.lichess.org/broadcast/ | дампы `lichess_db_broadcast_2026-07..2026-11.pgn.zst` (~116 MB) — OTB-партии | CC-BY-SA 1.0 (указана в этом DOCS) |
+| api.chess.com/pub/player/{u}/games/{YYYY}/{MM} | онлайн-партии верифицированных аккаунтов якорей | открытый pubdata API, публикуемые данные |
+
+TWIC (theweekinchess.com/zips, ~2 MB/неделя) рассматривался как запасная
+альтернатива lichess-дампам для OTB и в пайплайн не включён.
+
+## Инжест-скрипты и идемпотентность
+
+- `scripts/ingest-pgnmentor.mjs` — карьеры новых якорей из
+  `.data-new/pgnmentor/<Name>/<Name>.pgn` в `.data-source`.
+- `scripts/ingest-broadcasts.mjs` — OTB из lichess-дампов: матч по фамилии
+  (без разделителей) + префикс имени, гейт Elo ≥ 2500 якорной стороны
+  (без-Elo партии отбрасываются), нормализация movetext (комментарии стрипаются,
+  номера ходов схлопываются). Свежие OTB-партии: 1693 (дампы 2026-07…11).
+- `scripts/ingest-chesscom.mjs` — онлайн-архивы 12 верифицированных аккаунтов
+  (magnuscarlsen, hikaru, firouzja2003, fabianocaruana, lyonbeast, levonaronian,
+  lachesisq, gukeshdommaraju, rpragchess, juditpolgar, peterleko, gmwso),
+  username переписывается в каноническое имя, e = «Chess.com online (<time_class>)»,
+  s = online. Свежие онлайн-партии: 5099.
+- Идемпотентность: `.data-new/broadcast-state.json` (ключ — GameURL broadcast,
+  1693 записи) и `.data-new/chesscom-state.json` (ключ — URL партии, 5099
+  записей) хранят уже инжестнутое; повторный запуск скрипта не создаёт дублей.
+  `.data-new/` не коммитится, это рабочий state инжеста.
+
+## Якоря
+
+34 коллекции в базе = 24 старых + 10 новых (pgnmentor): Gukesh,D ·
+Erigaisi,Arjun · Praggnanandhaa,R · Abdusattorov,Nodirbek · Karpov,Anatoly ·
+Tal,Mihail · Polgar,Judit · Duda,J · Wei,Yi · Yu,Yangyi (все raw-варианты
+пинованы в `scripts/players.json`). 35-й якорь Vidit,S отложен: на pgnmentor
+его нет, его 467 партий уже в базе как соперник.
+
+## Свежесть (фактическая картина по 34 якорям, meta.json)
+
+Свежие партии 2026-07…12 есть у 27 якорей; без свежих — 7 легенд, не
+играющих сейчас (karpov, kasparov, kramnik, morozevich, polgarj, svidler,
+tal — у них нет верифицированных chess.com-аккаунтов и матчей в дампах с
+Elo ≥ 2500). Онлайн (chess.com) покрыт по 2026-12 включительно; lichess-дампы
+заканчиваются 2026-11, поэтому декабрь 2026 в OTB-сегменте пока не покрыт —
+закрывается следующим месячным дампом или TWIC (~2 MB/неделя) как запасной
+канал. Максимум по якорям (OTB+online): caruana 1057, nakamura 2040
+(кап 2000/якорь по chess.com достигнут), firouzja 508, vachierlagrave 434.
+
+## Новый формат build-index.mjs (правка под CRLF)
+
+pgnmentor отдаёт коллекции с CRLF. `scripts/build-index.mjs` после правки:
+
+- **CRLF-нормализация в дедупе:** normMovetext нормализует `\r` до сплита
+  заголовков — иначе заголовки партий не парсятся и дедуп-ключ (белые|чёрные|
+  дата|movetext) не собирается; без правки дубли pgnmentor×lichess×chess.com
+  оставались бы в базе.
+- **Пересчёт plies на билде:** plies считается по фактическому movetext тела
+  (pgnmentor-CRLF-строки до правки получали plies=0).
+- Итог пересборки: 153 052 строк индекса → 129 828 уникальных партий +
+  23 224 алиаса удалённых дублей; meta.json 17.85 MB (< лимита 25 MiB).
+
+## Деплой и приёмка (фактически)
+
+Бокс sb_15ca5b18 (pgn-library): canonical + index.jsonl залиты, server.py
+поднялся, `/stats` → 153 052 games. `wrangler deploy` — версия b2f27e26;
+ETag `/data/meta.json` обновился (`3dcfca2624e5821c49fffa229abef9d4`),
+прод-смоук: «Карлсен» 4 345, доска рендерит, консоль без ошибок, старые и
+новые `?game=` живы. Бокс после работы — pause.

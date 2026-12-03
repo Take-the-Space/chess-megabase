@@ -590,3 +590,76 @@
     gap: 6px;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Поиск по позиции (D3-2): панель в потоке под доской.                */
+/* Только токены кита: рамки и линии вместо теней, radius 4px.         */
+/* ------------------------------------------------------------------ */
+
+.pos-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.pos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -8px -8px -8px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: var(--kit-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--kit-motion),
+    color var(--kit-motion);
+}
+
+.pos-close:hover {
+  background: var(--kit-panel-2);
+  color: var(--kit-text);
+}
+
+.pos-close:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+.pos-note {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--kit-muted);
+}
+
+.pos-loading {
+  color: var(--kit-signal);
+}
+
+.pos-count {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--kit-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-cap {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--kit-faint);
+}

@@ -4,19 +4,32 @@
  * подгружается со спящего Sailbox.
  */
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+} from "solid-js";
 
 import { isNormal, makeSquare, type Color, type Position } from "chessops";
 import { Chess } from "chessops/chess";
 import { makeFen } from "chessops/fen";
 import { parsePgn, startingPosition } from "chessops/pgn";
 import { parseSan } from "chessops/san";
+import { makeUci } from "chessops/util";
 
 import { ChessBoard } from "@chess-starter/chess";
 import type { Key } from "@chess-starter/chess";
 
 import { fetchGameBody, filterGames, formatMeta, loadMeta } from "../data/library.ts";
 import type { GameFilters, MetaRow, ResultFilter, TcFilter } from "../data/library.ts";
+import { TREE_PLY_LIMIT, findPosition } from "../data/tree.ts";
+import type { TreeNode } from "../data/tree.ts";
 import { FilterBar, type FilterField } from "./FilterBar.tsx";
 import { PlayerProfile } from "./PlayerProfile.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
@@ -26,6 +39,8 @@ interface Frame {
   turn: Color;
   check: boolean;
   san: string;
+  /** ход, которым пришли в позицию, в uci (пусто у стартовой) */
+  uci: string;
   lastMove: [Key, Key] | undefined;
 }
 
@@ -35,15 +50,26 @@ function startFrame(position: Position): Frame {
     turn: position.turn,
     check: position.isCheck(),
     san: "",
+    uci: "",
     lastMove: undefined,
   };
 }
 
-function parseFrames(pgn: string): Frame[] {
+/** Начальная позиция — эталон для проверки «партия со стандартного старта». */
+const STANDARD_FEN = makeFen(Chess.default().toSetup());
+
+/**
+ * Разбор партии в кадры позиций + признак стандартного старта. Кадр хранит
+ * uci хода: из последовательности кадров собирается uci-путь для дерева
+ * позиций (D3), без второго прохода по movetext.
+ */
+function parseGame(pgn: string): { frames: Frame[]; standard: boolean } {
   const game = parsePgn(pgn)[0];
-  if (!game) return [startFrame(Chess.default())];
+  if (!game) return { frames: [startFrame(Chess.default())], standard: true };
   const start = startingPosition(game.headers);
-  let position: Position = start.isOk ? start.value : Chess.default();
+  const startPosition: Position = start.isOk ? start.value : Chess.default();
+  const standard = makeFen(startPosition.toSetup()) === STANDARD_FEN;
+  let position: Position = startPosition;
   const frames = [startFrame(position)];
   for (const node of game.moves.mainline()) {
     const move = parseSan(position, node.san ?? "");
@@ -55,10 +81,11 @@ function parseFrames(pgn: string): Frame[] {
       turn: position.turn,
       check: position.isCheck(),
       san: node.san ?? "",
+      uci: makeUci(move),
       lastMove: isNormal(move) ? [makeSquare(move.from), makeSquare(move.to)] : undefined,
     });
   }
-  return frames;
+  return { frames, standard };
 }
 
 function moveLabel(ply: number): string {
@@ -108,6 +135,41 @@ function gamesFound(count: number): string {
         ? "партии найдено"
         : "партий найдено";
   return `${count.toLocaleString("ru")} ${phrase}`;
+}
+
+/** «в 1 партии» / «в 2 партиях» / «в 21 партии» — заголовок панели позиции. */
+function inGames(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const noun = mod10 === 1 && mod100 !== 11 ? "партии" : "партиях";
+  return `${count.toLocaleString("ru")} ${noun}`;
+}
+
+/** Сколько строк выдачи позиции видно сразу и максимум. */
+const POS_FIRST = 5;
+const POS_MOST = 20;
+/** Дебаунс следования выдачи за позицией (ROADMAP D3: ~200–300 мс). */
+const POS_DELAY = 250;
+
+/** Состояние панели поиска по позиции (D3-2). */
+type PosState =
+  | { kind: "idle" }
+  | { kind: "nonstandard" }
+  | { kind: "deep" }
+  | { kind: "empty" }
+  | { kind: "error" }
+  | { kind: "found"; total: number; ply: number; rows: MetaRow[] };
+
+const POS_PANEL_KEY = "megabase.posPanel";
+
+/** Панель поиска по позиции: состояние в sessionStorage, по умолчанию закрыта. */
+function readPosPanel(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage.getItem(POS_PANEL_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -223,9 +285,32 @@ export function LibraryApp() {
   const [speed, setSpeed] = createSignal(1);
   const [musicOn, setMusicOn] = createSignal(false);
 
+  /** Панель поиска по позиции: открыта/закрыта (sessionStorage, дефолт — нет). */
+  const [posPanel, setPosPanel] = createSignal(readPosPanel());
+  const [posState, setPosState] = createSignal<PosState>({ kind: "idle" });
+  /** Идёт загрузка корня дерева или чанка ветки. */
+  const [posLoading, setPosLoading] = createSignal(false);
+  /** Сколько строк выдачи позиции показано: 5 → до 20. */
+  const [posShown, setPosShown] = createSignal(POS_FIRST);
+  /** Ручной повтор после ошибки загрузки дерева. */
+  const [posNonce, setPosNonce] = createSignal(0);
+  /** Поколение запроса: ответ устаревшего пути не перетирает свежий. */
+  let posGen = 0;
+
   const lofi = new LofiEngine();
 
-  const pickGame = async (row: MetaRow) => {
+  const togglePosPanel = () => {
+    const next = !posPanel();
+    setPosPanel(next);
+    try {
+      window.sessionStorage.setItem(POS_PANEL_KEY, next ? "1" : "0");
+    } catch {
+      /* нет sessionStorage — состояние живёт до перезагрузки */
+    }
+  };
+
+  /** Клик по партии: открыть и встать на позицию совпадения (ply полуходов). */
+  const pickGame = async (row: MetaRow, ply = 0) => {
     setPlaying(false);
     setCursor(0);
     setCurrent(row);
@@ -235,6 +320,8 @@ export function LibraryApp() {
       const body = await fetchGameBody(row.i, setLoadNote);
       setPgn(body);
       setLoadNote("");
+      // Кадры уже пересчитаны от нового pgn — прыжок на позицию узла.
+      if (ply > 0) go(ply);
     } catch (e) {
       setLoadNote(e instanceof Error ? e.message : String(e));
     }
@@ -404,10 +491,87 @@ export function LibraryApp() {
         applied().result,
     );
 
-  const frames = createMemo(() => (pgn() ? parseFrames(pgn()!) : []));
+  const parsed = createMemo(() => parseGame(pgn() ?? ""));
+  const frames = createMemo(() => (pgn() ? parsed().frames : []));
   const frame = createMemo(() => {
     const f = frames();
     return f[Math.min(cursor(), f.length - 1)] ?? startFrame(Chess.default());
+  });
+
+  /** uci-путь текущей позиции: ходы кадров от стартовой до курсора. */
+  const uciPath = createMemo(() => {
+    const list = frames();
+    const upto = Math.min(cursor(), list.length - 1);
+    const path: string[] = [];
+    for (let i = 1; i <= upto; i++) {
+      const move = list[i]?.uci;
+      if (!move) break;
+      path.push(move);
+    }
+    return path;
+  });
+
+  /**
+   * Выдача панели следует за позицией: дебаунс 250 мс, ответы устаревших
+   * запросов отбрасываются по поколению. Дерево и чанки грузятся лениво.
+   */
+  createEffect(() => {
+    if (!posPanel()) return;
+    const rows = meta();
+    const path = uciPath();
+    const standard = parsed().standard;
+    const hasGame = Boolean(current());
+    // Ручной повтор — просто ещё один прогон того же запроса.
+    posNonce();
+    if (!hasGame || !rows.length) {
+      setPosState({ kind: "idle" });
+      return;
+    }
+    const gen = ++posGen;
+    setPosShown(POS_FIRST);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        if (gen !== posGen) return;
+        if (!standard) {
+          setPosLoading(false);
+          setPosState({ kind: "nonstandard" });
+          return;
+        }
+        const ply = path.length;
+        if (ply > TREE_PLY_LIMIT) {
+          setPosLoading(false);
+          setPosState({ kind: "deep" });
+          return;
+        }
+        setPosLoading(true);
+        try {
+          const match = await findPosition(path);
+          if (gen !== posGen) return;
+          const node: TreeNode | undefined = match.node;
+          if (!node || node.n === 0) {
+            setPosState({ kind: "empty" });
+            return;
+          }
+          // ids уже отсортированы в дереве (сумма Elo → дата): рендерим в этом порядке.
+          const games = node.ids
+            .map((index) => rows[index])
+            .filter((row): row is MetaRow => Boolean(row));
+          setPosState({ kind: "found", total: node.n, ply, rows: games });
+        } catch {
+          if (gen !== posGen) return;
+          setPosState({ kind: "error" });
+        } finally {
+          if (gen === posGen) setPosLoading(false);
+        }
+      })();
+    }, POS_DELAY);
+    onCleanup(() => clearTimeout(timer));
+  });
+
+  /** Найденные партии текущей позиции: состояние found в удобной форме. */
+  const posFound = createMemo(() => {
+    const state = posState();
+    return state.kind === "found" ? state : undefined;
   });
 
   const go = (target: number) => {
@@ -679,10 +843,141 @@ export function LibraryApp() {
                 <span class="label">
                   Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {Math.max(0, frames().length - 1)}
                 </span>
-                <button class="btn-ghost" onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}>
-                  ⇅ Перевернуть доску
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    class={`btn min-h-10 ${posPanel() ? "border-signal text-signal" : ""}`}
+                    aria-pressed={posPanel()}
+                    title="Партии с текущей позицией"
+                    onClick={togglePosPanel}
+                  >
+                    <svg class="pos-icon" viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                      <path d="M10 10 L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                    Поиск по позиции
+                  </button>
+                  <button class="btn-ghost" onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}>
+                    ⇅ Перевернуть доску
+                  </button>
+                </div>
               </div>
+
+              {/* Панель поиска по позиции: в потоке под доской, следует за курсором. */}
+              <Show when={posPanel()}>
+                <div class="panel pos-panel mt-4 p-3">
+                  <div class="pos-head">
+                    <span class="section-title">Поиск по позиции</span>
+                    <button
+                      type="button"
+                      class="pos-close"
+                      aria-label="Свернуть панель поиска по позиции"
+                      title="Свернуть"
+                      onClick={togglePosPanel}
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <Show when={posLoading()}>
+                    <p class="pos-note pos-loading" role="status">Загрузка дерева позиций…</p>
+                  </Show>
+
+                  <Switch>
+                    <Match when={posState().kind === "idle"}>
+                      <p class="pos-note">Откройте партию — панель покажет другие партии с её позицией.</p>
+                    </Match>
+                    <Match when={posState().kind === "nonstandard"}>
+                      <p class="pos-note">Партия начинается с нестандартной позиции — вне дебютного дерева.</p>
+                    </Match>
+                    <Match when={posState().kind === "deep"}>
+                      <p class="pos-note">Позиция глубже дебютного дерева (12 полуходов) — фаза 2.</p>
+                    </Match>
+                    <Match when={posState().kind === "empty"}>
+                      <p class="pos-note">Редкая позиция — в базе не встречалась.</p>
+                    </Match>
+                    <Match when={posState().kind === "error"}>
+                      <div class="pos-note">
+                        Дерево позиций не загрузилось.{" "}
+                        <button
+                          type="button"
+                          class="btn-ghost min-h-10"
+                          onClick={() => setPosNonce((value) => value + 1)}
+                        >
+                          Повторить
+                        </button>
+                      </div>
+                    </Match>
+                    <Match when={posFound()}>
+                      {(state) => (
+                        <>
+                          <p class="pos-count">Позиция встречается в {inGames(state().total)}</p>
+                          <div class="mt-2 grid gap-1">
+                            <For each={state().rows.slice(0, posShown())}>
+                              {(row) => (
+                                <div
+                                  class={`relative border-l-2 transition-colors ${
+                                    current()?.i === row.i
+                                      ? "border-signal bg-panel-2"
+                                      : "border-transparent hover:border-line hover:bg-panel-2"
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
+                                    aria-label={`Открыть партию ${row.w} — ${row.b}`}
+                                    onClick={() => void pickGame(row, state().ply)}
+                                  />
+                                  <div class="pointer-events-none relative z-20 px-2 py-1.5">
+                                    <span class="block truncate text-sm">
+                                      <button
+                                        type="button"
+                                        class="lib-card-name pointer-events-auto"
+                                        title={`Профиль: ${row.w}`}
+                                        onClick={() => openProfile(row.w)}
+                                      >
+                                        {row.w}
+                                      </button>
+                                      <span class="text-faint"> — </span>
+                                      <button
+                                        type="button"
+                                        class="lib-card-name pointer-events-auto"
+                                        title={`Профиль: ${row.b}`}
+                                        onClick={() => openProfile(row.b)}
+                                      >
+                                        {row.b}
+                                      </button>
+                                    </span>
+                                    <span class="lib-meta">
+                                      <span class="muted meta-text">{formatMeta(row)}</span>
+                                      <Show when={tcLabel(row.tc)}>
+                                        {(label) => <span class="meta-badge">{label()}</span>}
+                                      </Show>
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                          <Show when={state().total > POS_MOST}>
+                            <p class="pos-cap">
+                              топ-{POS_MOST} из {state().total.toLocaleString("ru")} по Elo
+                            </p>
+                          </Show>
+                          <Show when={posShown() < Math.min(state().rows.length, POS_MOST)}>
+                            <button
+                              class="btn mt-1 min-h-10 w-full justify-center"
+                              onClick={() => setPosShown(POS_MOST)}
+                            >
+                              Показать ещё
+                            </button>
+                          </Show>
+                        </>
+                      )}
+                    </Match>
+                  </Switch>
+                </div>
+              </Show>
 
               {/* Заголовок и статус загрузки */}
               <div class="panel mt-4 p-4">

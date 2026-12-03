@@ -180,6 +180,39 @@ export function LibraryApp() {
     }
   };
 
+  /**
+   * Партия по id, которого нет в meta.json (старые ссылки на удалённые
+   * дубликаты): тело берём с бокса по алиасу, метаданные — из заголовков PGN.
+   */
+  const pickAliasGame = async (id: string) => {
+    setPlaying(false);
+    setCursor(0);
+    setCurrent(undefined);
+    setPgn(undefined);
+    setLoadNote("Запрашиваем партию…");
+    try {
+      const body = await fetchGameBody(id, setLoadNote);
+      const tag = (name: string) =>
+        body.match(new RegExp(`\\[${name} "([^"]*)"\\]`))?.[1] ?? "";
+      const movetext = body.slice(body.indexOf("\n\n") + 2).trim();
+      const row: MetaRow = {
+        i: id,
+        w: tag("White"),
+        b: tag("Black"),
+        r: tag("Result"),
+        d: tag("Date"),
+        e: tag("Event"),
+        eco: tag("ECO"),
+        p: Math.max(0, movetext.split(/\s+/).length - 1),
+      };
+      setCurrent(row);
+      setPgn(body);
+      setLoadNote("");
+    } catch (e) {
+      setLoadNote(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const boot = async () => {
     setBootError("");
     setBootNote("Загрузка…");
@@ -192,7 +225,9 @@ export function LibraryApp() {
       const wanted = new URLSearchParams(window.location.search).get("game");
       if (wanted) {
         const row = rows.find((r) => r.i === wanted);
+        // id нет в индексе — это алиас удалённого дубликата: грузим с бокса.
         if (row) void pickGame(row);
+        else void pickAliasGame(wanted);
       }
     } catch (e) {
       setBootNote("");

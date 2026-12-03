@@ -391,3 +391,79 @@ meta.json содержит только уникальные id; id удалён
 в index.jsonl бокса. Фолбэк для старых ссылок ?game=<alias> — на фронтенде:
 LibraryApp.pickAliasGame (id нет в meta.json → PGN с бокса, метаданные из
 заголовков PGN). searchGames/suggestPlayers/filterGames не затронуты.
+
+# Задача B: расширение базы — новые якоря + свежие партии (июль–декабрь 2026)
+
+## Цель
+Добавить 9 новых якорей-коллекций (Vidit — нет источника, отложен) и догрузить
+свежие партии (2026-07…2026-12) по всем якорям: OTB — lichess broadcast dumps,
+онлайн — chess.com pubdata API. Пересборка тем же пайплайном (scripts/build-index.mjs),
+деплой на бокс pgn-library и Workers, QA.
+
+## Источники и лицензии
+| Источник | Что | Лицензия |
+|---|---|---|
+| pgnmentor.com | полные карьеры новых якорей (как старые 24) | free for personal use, указание источника в DOCS |
+| database.lichess.org/broadcast/ | lichess_db_broadcast_2026-07..2026-11.pgn.zst (~116 MB) | CC-BY-SA 1.0 (указан в DOCS) |
+| api.chess.com/pub/player/{u}/games/{YYYY}/{MM} | онлайн-партии верифицированных аккаунтов | открытый pubdata API |
+
+- TWIC (theweekinchess.com/zips) доступен и лёгок (~2 MB/неделя), но НЕ включён:
+  ТЗ предписывает lichess dumps для OTB; TWIC зафиксирован как альтернатива на будущее.
+- Vidit,S отсутствует на pgnmentor (grep files.html пуст) — якорь отложен.
+  Его 467 партий уже в базе как соперник.
+
+## Новые якоря (9) и канонические имена
+Канонические имена совпадают с уже используемыми в базе (иначе расщепление
+личности и потеря кросс-коллекционного дедупа):
+gukesh→«Gukesh,D», erigaisi→«Erigaisi,Arjun», praggnanandhaa→«Praggnanandhaa,R»,
+abdusattorov→«Abdusattorov,Nodirbek», karpov→«Karpov,Anatoly», tal→«Tal,Mihail»,
+polgarj→«Polgar,Judit» (пиновка меняет существующий авто-вариант «Polgar,Ju» —
+улучшение, все 442 строки перезаписываются пайплайном), duda→«Duda,J»,
+wei→«Wei,Yi», yu→«Yu,Yangyi».
+Все raw-варианты пинованы manual-мэпом scripts/players.json.
+
+## chess.com: верифицированные аккаунты (API /pub/player, GM-титул + точное имя)
+magnuscarlsen→Carlsen, hikaru→Nakamura, firouzja2003→Firouzja,
+fabianocaruana→Caruana, lyonbeast→Vachier Lagrave, levonaronian→Aronian,
+lachesisq→Nepomniachtchi, gukeshdommaraju→Gukesh, rpragchess→Praggnanandhaa,
+juditpolgar→Polgar Judit, peterleko→Leko, gmwso→So.
+НЕ верифицированы ( impostors/не найдены, НЕ включены): Anand, Giri, Kramnik
+(аккаунт vladimirkramnik closed), Ding, Gelfand, Grischuk, Ivanchuk, Kasparov,
+Mamedyarov, Morozevich, Radjabov, Shirov, Svidler, Topalov, Erigaisi,
+Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсутствию GM-титула.
+
+## Правила инжеста
+- Фильтр broadcasts: матч по фамилии (нормализ. без разделителей) + префикс имени
+  (rawGiven ⊆ canonGiven или наоборот); гейт точности — Elo якоря ≥ 2500 (игры
+  без Elo с якорной стороны отбрасываются, счёт в отчёте). Поля WhiteFideId в
+  pgnmentor нет (0 тегов), поэтому ID-матчинг невозможен — только имя+Elo.
+- Оба якоря в одной партии → файл/коллекция лексикографически меньшего префикса
+  (согласовано с keeper-правилом дедупа).
+- Нормализация тел: все {...} комментарии (eval/clk/аннотации) стрипаются,
+  «1. » → «1.», «1...» эллипсисы убираются — компактный movetext как в pgnmentor.
+  Дедуп в пайплайне дополнительно усиливается: normMovetext игнорирует номера
+  ходов/пунктуацию (токен-стрим), чтобы пexampleModalгмент/chess.com/broadcast
+  копии одной партии схлопывались.
+- chess.com: username'ы 12 верифицированных якорей переписываются в канонические
+  имена на инжесте (обе стороны), соперники остаются хэндлами (no-comma правило).
+  Date ← UTCDate, e ← «Chess.com online (<time_class>)», s ← «online».
+  Кап 2000 партий на якорь (новейшие приоритетны) — ограничение meta.json
+  (25 MiB на static asset Workers; текущий 13.4 MB ≈ 137 B/строку).
+- Дедуп защищает от дублей: WCh 2024 Ding–Gukesh уже в Ding.pgn — копии из
+  Gukesh.pgn схлопнутся, keeper — ding-* (лексикографически меньше).
+- Id продолжают нумерацию per-anchor (gukesh-00000… новые с нуля, старые — +1).
+- Idempotentность: .data-new/{broadcast,chesscom}-state.json хранит уже
+  инжестнутые ключи (GameURL / game url) — повторный запуск не дублирует.
+
+## Критерии приёмки (задача B)
+1. index.jsonl/canonical содержат 9 новых якорей; per-anchor отчёт до/после.
+2. WCh 2024 Ding–Gukesh: ровно одна копия (ding-*), gukesh-строки не создают дубль.
+3. Свежие партии: ≥1 якорь имеет партии с d ≥ 2026.07.07 из broadcast и
+   ≥1 якорь — онлайн-партии; даты ≤ сегодня.
+4. meta.json < 25 MiB; ETag meta.json на проде изменился после деплоя.
+5. pnpm --filter web build; tsc -p apps/web/tsconfig.check.json — зелёные.
+6. Смоук на проде: «Гукеш» находится, фильтры Белые/Чёрные работают,
+   старые ?game= живы; headless Playwright (/tmp/opencode/pw).
+7. IndexedDB-кеш клиента инвалидировался (ETag-механизм задачи A).
+8. SPEC/DOCS обновлены (источники, лицензии, якоря), коммиты, push main,
+   wrangler deploy, бокс pgn-library — pause после работы.

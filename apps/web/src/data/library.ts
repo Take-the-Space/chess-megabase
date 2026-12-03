@@ -12,6 +12,15 @@ export const BOX_URL = "https://sb-15ca5b18-9463-491a-81ae-07f260ec300e-80.sail.
 /** Лёгкий заслон от сканеров: проверяется сервером библиотеки. */
 export const DB_API_KEY = "6b194801a048de958bad42b9d041fb4c";
 
+/** Контроль времени партии. `unknown` — не классифицировали (смешанные события). */
+export type TcCategory = "classical" | "rapid" | "blitz" | "bullet" | "unknown";
+
+/** Выбранный сегмент фильтра tc: пустая строка — «Все». */
+export type TcFilter = "" | Exclude<TcCategory, "unknown">;
+
+/** Выбранный сегмент фильтра результата: пустая строка — «Все». */
+export type ResultFilter = "" | "1-0" | "0-1" | "draw";
+
 /** Одна запись индекса (компактные ключи — ради ~15 МБ на 115k партий). */
 export interface MetaRow {
   /** id партии, например carlsen-00915 */
@@ -30,6 +39,12 @@ export interface MetaRow {
   eco: string;
   /** число полуходов (оценка по movetext) */
   p: number;
+  /**
+   * контроль времени. Может отсутствовать: в кеше браузера и в meta.json
+   * прошлых сборок поля нет — такая строка считается `unknown` и попадает
+   * только в сегмент «Все».
+   */
+  tc?: TcCategory;
 }
 
 const DB_NAME = "chess-megabase";
@@ -303,11 +318,15 @@ export interface PlayerSuggestion {
   black: number;
 }
 
-/** Фильтры выборки партий: белые / чёрные / свободный текст. */
+/** Фильтры выборки партий: белые / чёрные / свободный текст / tc / результат. */
 export interface GameFilters {
   white?: string;
   black?: string;
   query?: string;
+  /** контроль времени; пусто — все (включая unknown). */
+  tc?: TcFilter;
+  /** результат; пусто — все (включая незавершённые `*`). */
+  result?: ResultFilter;
 }
 
 const CYR_RE = /[а-яё]/;
@@ -378,8 +397,10 @@ export function suggestPlayers(rows: MetaRow[], typed: string, limit = 8): Playe
  * Выборка партий по структурным фильтрам. white матчит ТОЛЬКО row.w, black —
  * ТОЛЬКО row.b (подстрока, нормированное сравнение как в suggestPlayers);
  * query — свободный текст по «белые + чёрные + турнир» (кириллица через
- * редукцию, латиница — обычный substring). Пустые фильтры → пусто (не весь
- * индекс). Сортировка по дате desc, total — без учёта offset/limit.
+ * редукцию, латиница — обычный substring); tc и result — точные сегменты,
+ * AND с остальными. Строки без tc считаются `unknown` (только «Все»).
+ * Пустые фильтры → пусто (не весь индекс). Сортировка по дате desc,
+ * total — без учёта offset/limit (честный счётчик).
  */
 export function filterGames(
   rows: MetaRow[],
@@ -390,7 +411,13 @@ export function filterGames(
   const white = (filters.white ?? "").trim();
   const black = (filters.black ?? "").trim();
   const query = (filters.query ?? "").trim();
-  if (!white && !black && !query) return { total: 0, slice: [] };
+  const tc = filters.tc ?? "";
+  const result = filters.result ?? "";
+  if (!white && !black && !query && !tc && !result) return { total: 0, slice: [] };
+
+  // `draw` — это результат ничьей в нотации PGN; «*» (недоигранные) в сегменты
+  // 1–0/0–1/½–½ не попадают, только в «Все».
+  const wantResult = result === "draw" ? "1/2-1/2" : result;
 
   const nw = white ? normalizeName(white) : "";
   const nb = black ? normalizeName(black) : "";
@@ -413,6 +440,8 @@ export function filterGames(
     const row = rows[i]!;
     if (nw && !normalizeName(row.w).includes(nw)) continue;
     if (nb && !normalizeName(row.b).includes(nb)) continue;
+    if (tc && (row.tc ?? "unknown") !== tc) continue;
+    if (wantResult && row.r !== wantResult) continue;
     if (qterms.length) {
       let ok = true;
       if (hays) {

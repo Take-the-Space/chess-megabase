@@ -16,7 +16,7 @@ import { ChessBoard } from "@chess-starter/chess";
 import type { Key } from "@chess-starter/chess";
 
 import { fetchGameBody, filterGames, formatMeta, loadMeta } from "../data/library.ts";
-import type { GameFilters, MetaRow } from "../data/library.ts";
+import type { GameFilters, MetaRow, ResultFilter, TcFilter } from "../data/library.ts";
 import { FilterBar, type FilterField } from "./FilterBar.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
@@ -78,6 +78,19 @@ const RESULT_RU: Record<string, string> = {
   "*": "*",
 };
 
+/** Бейдж контроля времени во второй строке выдачи. */
+const TC_RU: Record<string, string> = {
+  classical: "Классика",
+  rapid: "Рапид",
+  blitz: "Блиц",
+  bullet: "Буллет",
+};
+
+/** `unknown` и отсутствующий tc бейджа не получают: пустая строка — нечего рисовать. */
+function tcLabel(tc: MetaRow["tc"]): string {
+  return tc ? (TC_RU[tc] ?? "") : "";
+}
+
 /** Сколько партий докидывает «Показать ещё». */
 const PAGE = 60;
 /** Дебаунс применения фильтров: печатание не должно сканировать индекс. */
@@ -104,14 +117,36 @@ function tidyName(value: string | undefined): string {
   return (value ?? "").replace(/\s*,\s*/g, ",").replace(/\s+/g, " ").trim();
 }
 
-/** Фильтры из ссылки: ?w=белые&b=чёрные&q=уточнение. */
-function urlFilters(): { white: string; black: string; query: string } {
-  if (typeof window === "undefined") return { white: "", black: "", query: "" };
+/** Значения сегментов из ссылки; всё неизвестное — «Все» (пустая строка). */
+const TC_VALUES = ["classical", "rapid", "blitz", "bullet"] as const;
+const RESULT_VALUES = ["1-0", "0-1", "draw"] as const;
+
+function parseTc(raw: string | null | undefined): TcFilter {
+  const value = (raw ?? "").trim().toLowerCase();
+  return (TC_VALUES as readonly string[]).includes(value) ? (value as TcFilter) : "";
+}
+
+function parseResult(raw: string | null | undefined): ResultFilter {
+  const value = (raw ?? "").trim().toLowerCase();
+  return (RESULT_VALUES as readonly string[]).includes(value) ? (value as ResultFilter) : "";
+}
+
+/** Фильтры из ссылки: ?w=белые&b=чёрные&q=уточнение&tc=blitz&result=1-0. */
+function urlFilters(): {
+  white: string;
+  black: string;
+  query: string;
+  tc: TcFilter;
+  result: ResultFilter;
+} {
+  if (typeof window === "undefined") return { white: "", black: "", query: "", tc: "", result: "" };
   const params = new URLSearchParams(window.location.search);
   return {
     white: params.get("w")?.trim() ?? "",
     black: params.get("b")?.trim() ?? "",
     query: params.get("q")?.trim() ?? "",
+    tc: parseTc(params.get("tc")),
+    result: parseResult(params.get("result")),
   };
 }
 
@@ -126,6 +161,8 @@ function syncUrl(filters: GameFilters) {
   put("w", filters.white);
   put("b", filters.black);
   put("q", filters.query);
+  put("tc", filters.tc);
+  put("result", filters.result);
   const next = `${url.pathname}${url.search}${url.hash}`;
   const now = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next !== now) window.history.replaceState(null, "", next);
@@ -142,6 +179,8 @@ export function LibraryApp() {
   const [white, setWhite] = createSignal(initial.white);
   const [black, setBlack] = createSignal(initial.black);
   const [query, setQuery] = createSignal(initial.query);
+  const [tc, setTc] = createSignal<TcFilter>(initial.tc);
+  const [result, setResult] = createSignal<ResultFilter>(initial.result);
 
   /** Сколько строк держим в выборке: 60, 120, 180… */
   const [limit, setLimit] = createSignal(PAGE);
@@ -244,6 +283,8 @@ export function LibraryApp() {
       white: tidyName(white()),
       black: tidyName(black()),
       query: query(),
+      tc: tc(),
+      result: result(),
     };
     const take = limit();
     if (!rows.length) return;
@@ -267,6 +308,14 @@ export function LibraryApp() {
     else setQuery(value);
   };
 
+  /** Сегменты «Контроль» / «Результат»: применяются сразу, без дебаунса. */
+  const changeSegment = (field: "tc" | "result", value: string) => {
+    immediate = true;
+    setLimit(PAGE);
+    if (field === "tc") setTc(value as TcFilter);
+    else setResult(value as ResultFilter);
+  };
+
   const swapSides = () => {
     immediate = true;
     setLimit(PAGE);
@@ -286,7 +335,9 @@ export function LibraryApp() {
     Boolean(
       (applied().white ?? "").trim() ||
         (applied().black ?? "").trim() ||
-        (applied().query ?? "").trim(),
+        (applied().query ?? "").trim() ||
+        applied().tc ||
+        applied().result,
     );
 
   const frames = createMemo(() => (pgn() ? parseFrames(pgn()!) : []));
@@ -380,7 +431,10 @@ export function LibraryApp() {
             white={white()}
             black={black()}
             query={query()}
+            tc={tc()}
+            result={result()}
             onChange={change}
+            onSegment={changeSegment}
             onSwap={swapSides}
           />
         </Show>
@@ -399,7 +453,7 @@ export function LibraryApp() {
             <For each={results()}>
               {(row) => (
                 <button
-                  class={`border-l-2 px-2 py-1.5 text-left transition-colors ${
+                  class={`border-l-2 px-2 py-1.5 text-left transition-colors min-w-0 ${
                     current()?.i === row.i
                       ? "border-signal bg-panel-2"
                       : "border-transparent hover:border-line hover:bg-panel-2"
@@ -411,8 +465,16 @@ export function LibraryApp() {
                     <span class="text-faint"> — </span>
                     <span class={whose(row.b, current()?.b)}>{row.b}</span>
                   </span>
-                  <span class="block truncate text-xs text-faint">
-                    {formatMeta(row)} {resultOf(row) !== "*" ? `· ${resultOf(row)}` : ""}
+                  {/* Вторая строка: текст первым, дальше нейтральные бейджи;
+                      на 360px переносится, бейджи не рвутся (nowrap). */}
+                  <span class="lib-meta">
+                    <span class="muted meta-text">{formatMeta(row)}</span>
+                    <Show when={row.r !== "*"}>
+                      <span class="meta-badge">{resultOf(row)}</span>
+                    </Show>
+                    <Show when={tcLabel(row.tc)}>
+                      {(label) => <span class="meta-badge">{label()}</span>}
+                    </Show>
                   </span>
                 </button>
               )}

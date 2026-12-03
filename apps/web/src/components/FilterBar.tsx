@@ -1,6 +1,7 @@
 /**
  * Панель фильтров библиотеки: «Белые» (основное), «Чёрные» (опционально),
- * ⇄ — поменять местами, «Турнир или уточнение» — свободный текст.
+ * ⇄ — поменять местами, «Турнир или уточнение» — свободный текст,
+ * сегменты «Контроль» (tc) и «Результат» — AND с остальными фильтрами.
  *
  * Автодополнение игроков (дебаунс 150 мс) — тут же: подсказки из
  * `suggestPlayers`, навигация ↑↓ Enter Esc, aria-combobox/listbox.
@@ -10,7 +11,7 @@
 
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 
-import { suggestPlayers, type MetaRow, type PlayerSuggestion } from "../data/library.ts";
+import { suggestPlayers, type MetaRow, type PlayerSuggestion, type ResultFilter, type TcFilter } from "../data/library.ts";
 
 export type FilterField = "white" | "black" | "query";
 
@@ -19,8 +20,12 @@ export interface FilterBarProps {
   white: string;
   black: string;
   query: string;
+  tc: TcFilter;
+  result: ResultFilter;
   /** Правка поля: applyNow — выбор подсказки/очистка применяют фильтр сразу. */
   onChange: (field: FilterField, value: string, applyNow?: boolean) => void;
+  /** Сегмент «Контроль» / «Результат» — применяется сразу. */
+  onSegment: (field: "tc" | "result", value: string) => void;
   onSwap: () => void;
 }
 
@@ -357,6 +362,71 @@ function Highlighted(props: { name: string; typed: string }) {
   );
 }
 
+/* ---------- Сегмент-контрол: «Контроль» и «Результат» ---------- */
+
+interface SegmentOption {
+  value: string;
+  label: string;
+  /** Полное название для скринридеров/подсказки, если метка сокращена. */
+  ariaLabel?: string;
+}
+
+const TC_OPTIONS: readonly SegmentOption[] = [
+  { value: "", label: "Все" },
+  { value: "classical", label: "Классика" },
+  { value: "rapid", label: "Рапид" },
+  { value: "blitz", label: "Блиц" },
+  { value: "bullet", label: "Буллет" },
+];
+
+const RESULT_OPTIONS: readonly SegmentOption[] = [
+  { value: "", label: "Все" },
+  { value: "1-0", label: "1–0", ariaLabel: "Победа белых 1–0" },
+  { value: "draw", label: "½–½", ariaLabel: "Ничья ½–½" },
+  { value: "0-1", label: "0–1", ariaLabel: "Победа чёрных 0–1" },
+];
+
+/**
+ * Группа взаимоисключающих кнопок (aria-pressed) — только токены кита:
+ * линии, panel/panel-2, сигнал. Сегменты переносятся на узких экранах,
+ * цели не меньше 40px по высоте.
+ */
+function Segmented(props: {
+  label: string;
+  value: string;
+  options: readonly SegmentOption[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div class="min-w-0">
+      <span class="label mb-1 block">{props.label}</span>
+      <div class="flex flex-wrap gap-1" role="group" aria-label={props.label}>
+        <For each={props.options}>
+          {(option) => {
+            const active = () => props.value === option.value;
+            return (
+              <button
+                type="button"
+                class={`min-h-10 flex-1 basis-16 whitespace-nowrap border px-2 py-2 text-sm rounded-sm transition-colors duration-150 ${
+                  active()
+                    ? "border-signal bg-panel-2 text-signal"
+                    : "border-line bg-panel text-muted hover:border-line-strong hover:text-text"
+                }`}
+                aria-pressed={active()}
+                aria-label={option.ariaLabel}
+                title={option.ariaLabel}
+                onClick={() => props.onChange(option.value)}
+              >
+                {option.label}
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+}
+
 export function FilterBar(props: FilterBarProps) {
   return (
     <div class="panel grid gap-2 p-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
@@ -408,6 +478,22 @@ export function FilterBar(props: FilterBarProps) {
           spellcheck={false}
           enterkeyhint="search"
           onInput={(event) => props.onChange("query", event.currentTarget.value)}
+        />
+      </div>
+
+      {/* AND-фильтры-сегменты: контроль времени и результат. */}
+      <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)] lg:col-span-4">
+        <Segmented
+          label="Контроль"
+          value={props.tc}
+          options={TC_OPTIONS}
+          onChange={(value) => props.onSegment("tc", value)}
+        />
+        <Segmented
+          label="Результат"
+          value={props.result}
+          options={RESULT_OPTIONS}
+          onChange={(value) => props.onSegment("result", value)}
         />
       </div>
     </div>

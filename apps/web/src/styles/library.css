@@ -1,0 +1,62 @@
+/*
+ * Вторая строка выдачи в библиотеке партий.
+ *
+ * Глобальные токены кита НЕ переопределяем: «muted» здесь — локальный вариант
+ * внутри .lib-meta. Цвет — --kit-muted (#94a7b4), контраст на --kit-panel-2
+ * (#1d2731) = 6.09:1 (WCAG 2.x relative luminance), выше AA 4.5:1.
+ */
+
+.lib-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  /* Отбивка от первой строки (турнир не слипается с именами). */
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.lib-meta .muted {
+  color: var(--kit-muted);
+}
+
+.lib-meta .meta-text {
+  /* 8rem базовой ширины: при нехватке места уезжает на свою строку,
+     а не сжимается в ноль между бейджами. */
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-meta .meta-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border: 1px solid var(--kit-line);
+  border-radius: var(--kit-radius);
+  color: var(--kit-muted);
+  font-family: var(--kit-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  /* Бейдж целиком: ни переноса, ни обрезки посреди слова. */
+  white-space: nowrap;
+}
+
+@media (width <= 480px) {
+  /* Узкий экран: турнир получает свою строку целиком (без ellipsis),
+     бейджи — следующую; ни текст, ни бейдж не рвутся. */
+  .lib-meta .meta-text {
+    flex: 1 1 100%;
+  }
+}
+
+@media (width <= 380px) {
+  .lib-meta {
+    gap: 3px 6px;
+  }
+}

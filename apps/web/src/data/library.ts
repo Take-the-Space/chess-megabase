@@ -45,6 +45,10 @@ export interface MetaRow {
    * только в сегмент «Все».
    */
   tc?: TcCategory;
+  /** Elo белых в этой партии (0 или нет поля — данных нет). */
+  we?: number;
+  /** Elo чёрных в этой партии (0 или нет поля — данных нет). */
+  be?: number;
 }
 
 const DB_NAME = "chess-megabase";
@@ -318,10 +322,12 @@ export interface PlayerSuggestion {
   black: number;
 }
 
-/** Фильтры выборки партий: белые / чёрные / свободный текст / tc / результат. */
+/** Фильтры выборки партий: белые / чёрные / игрок (любой цвет) / текст / tc / результат. */
 export interface GameFilters {
   white?: string;
   black?: string;
+  /** имя игрока без привязки к цвету: матчит и w, и b (подстрока). */
+  player?: string;
   query?: string;
   /** контроль времени; пусто — все (включая unknown). */
   tc?: TcFilter;
@@ -396,11 +402,12 @@ export function suggestPlayers(rows: MetaRow[], typed: string, limit = 8): Playe
 /**
  * Выборка партий по структурным фильтрам. white матчит ТОЛЬКО row.w, black —
  * ТОЛЬКО row.b (подстрока, нормированное сравнение как в suggestPlayers);
- * query — свободный текст по «белые + чёрные + турнир» (кириллица через
- * редукцию, латиница — обычный substring); tc и result — точные сегменты,
- * AND с остальными. Строки без tc считаются `unknown` (только «Все»).
- * Пустые фильтры → пусто (не весь индекс). Сортировка по дате desc,
- * total — без учёта offset/limit (честный счётчик).
+ * player — «любой цвет»: матчит w ИЛИ b (та же нормировка); query — свободный
+ * текст по «белые + чёрные + турнир» (кириллица через редукцию, латиница —
+ * обычный substring); tc и result — точные сегменты, AND с остальными. Строки
+ * без tc считаются `unknown` (только «Все»). Пустые фильтры → пусто (не весь
+ * индекс). Сортировка по дате desc, total — без учёта offset/limit (честный
+ * счётчик).
  */
 export function filterGames(
   rows: MetaRow[],
@@ -410,10 +417,11 @@ export function filterGames(
 ): { total: number; slice: MetaRow[] } {
   const white = (filters.white ?? "").trim();
   const black = (filters.black ?? "").trim();
+  const player = (filters.player ?? "").trim();
   const query = (filters.query ?? "").trim();
   const tc = filters.tc ?? "";
   const result = filters.result ?? "";
-  if (!white && !black && !query && !tc && !result) return { total: 0, slice: [] };
+  if (!white && !black && !player && !query && !tc && !result) return { total: 0, slice: [] };
 
   // `draw` — это результат ничьей в нотации PGN; «*» (недоигранные) в сегменты
   // 1–0/0–1/½–½ не попадают, только в «Все».
@@ -421,6 +429,7 @@ export function filterGames(
 
   const nw = white ? normalizeName(white) : "";
   const nb = black ? normalizeName(black) : "";
+  const np = player ? normalizeName(player) : "";
 
   const q = query.toLowerCase();
   const cyrQuery = q ? CYR_RE.test(q) : false;
@@ -440,6 +449,7 @@ export function filterGames(
     const row = rows[i]!;
     if (nw && !normalizeName(row.w).includes(nw)) continue;
     if (nb && !normalizeName(row.b).includes(nb)) continue;
+    if (np && !normalizeName(row.w).includes(np) && !normalizeName(row.b).includes(np)) continue;
     if (tc && (row.tc ?? "unknown") !== tc) continue;
     if (wantResult && row.r !== wantResult) continue;
     if (qterms.length) {

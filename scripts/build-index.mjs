@@ -26,8 +26,8 @@ const tcBroadcast = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "tc-br
 // ---------- Задача C: классификация контроля времени (C1) ----------
 // Порядок строго по SPEC: 1) raw TC из tc-broadcast.json (seconds = base*60 + 40*inc)
 // 2) e = «Chess.com online (bullet|blitz|rapid)» — категория напрямую
-// 3) tc-map.exact по e 4) tc-map.patterns по s и e в порядке файла
-// 5) tc-map.patternsAfter (simul/correspondence → unknown) 6) default.
+// 3) tc-map.exact по e 3.5) simul/correspondence → unknown (QA-фикс: раньше s-паттернов)
+// 4) tc-map.patterns по s и e в порядке файла 5) patternsAfter (correspondence-остатки) 6) default.
 const tcThresholds = tcMap.thresholds;
 const tcPatterns = tcMap.patterns.map(([p, cat]) => [new RegExp(p, "i"), cat]);
 const tcPatternsAfter = tcMap.patternsAfter.map(([p, cat]) => [new RegExp(p, "i"), cat]);
@@ -54,13 +54,14 @@ function classifyTc(row) {
   if (cs) return cs[1];
   // 3. exact-оверрайды по событию
   if (Object.prototype.hasOwnProperty.call(tcExact, e)) return tcExact[e];
+  // 3.5 simul / correspondence → unknown: явный маркер в имени события сильнее
+  // паттернов площадки (QA C5: «Simul» + s=«Internet USCF» не должен быть rapid)
+  for (const [re, cat] of tcPatternsAfter) {
+    if (e && re.test(e)) return cat;
+  }
   // 4. patterns: по s (площадка/URL: «Internet», lichess/chess.com-ссылки) и по e
   for (const [re, cat] of tcPatterns) {
     if (s && re.test(s)) return cat;
-    if (e && re.test(e)) return cat;
-  }
-  // 5. simul / correspondence → unknown
-  for (const [re, cat] of tcPatternsAfter) {
     if (e && re.test(e)) return cat;
   }
   // 6. остальные — отобранные OTB-события pgnmentor

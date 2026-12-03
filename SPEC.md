@@ -512,9 +512,12 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
      seconds = base*60 + 40*inc.
   2. chess.com-категория: e = «Chess.com online (bullet|blitz|rapid)» — 1-в-1.
   3. exact-оверрайды tc-map.exact (Knockout Combined → unknown).
+   3.5. simul/correspondence → unknown — ЯВНО ДО patterns (QA C5-фикс:
+      «Simul» с площадкой s=«Internet USCF» не должен ловиться паттерном
+      online|internet → rapid; явный маркер в имени события сильнее площадки).
   4. patterns tc-map.patterns по s (URL, для broadcast/chess.com-URL) и e,
      приоритет как в файле.
-  5. patternsAfter (simul/correspondence → unknown).
+  5. patternsAfter (остатки correspondence; simul уже обработан в 3.5).
   6. default: classical (pgnmentor-коллекции — отобранные OTB-события).
 - Пороги (tc-map.thresholds): seconds < 180 → bullet; < 550 → blitz;
   < 3600 → rapid; иначе classical. Примеры: 1+1=100 bullet, 2+1=160 bullet, 3+0=180 blitz,

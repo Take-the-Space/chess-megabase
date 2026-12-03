@@ -227,5 +227,42 @@ check("fideProfileUrl Карлсен → ratings.fide.com", fideProfileUrl("Carl
 check("fideProfileUrl Tal → null (привязка не подтверждена)", fideProfileUrl("Tal,Mihail") === null);
 check("fideProfileUrl неизвестный → null", fideProfileUrl("Никого,Такого") === null);
 
+/* ---------- Дерево позиций (задача D3) ---------- */
+// public-артефакты (то, что реально деплоится): tree.json + чанки tree/*.json.
+// Признак «стандартный старт» в meta не хранится (снимается на этапе сборки
+// build-index и исключённые партии не попадают в meta), поэтому root.n
+// сверяется с числом всех партий meta; расхождение = регресс сборки.
+const treePath = path.join(root, "apps/web/public/data/tree.json");
+let tree = null;
+try {
+  tree = JSON.parse(await readFile(treePath, "utf8"));
+  check("tree.json существует и парсится", true, `k=${tree.k} maxd=${tree.maxd} root.n=${tree.n}`);
+} catch (e) {
+  check("tree.json существует и парсится", false, String(e));
+}
+if (tree) {
+  const { statSync, readdirSync } = await import("node:fs");
+  const st = statSync(treePath);
+  check("tree.json ≤ 4 МиБ (лимит воркера)", st.size <= 4 * 1024 * 1024, `${st.size} B`);
+  const chunkFiles = readdirSync(path.join(root, "apps/web/public/data/tree"));
+  check("чанки дерева присутствуют", chunkFiles.length > 0, `${chunkFiles.length} файлов`);
+  check("root.n = партиям meta (база со стандартного старта)",
+    tree.n === rows.length, `root.n=${tree.n} vs meta=${rows.length}`);
+  check("k и maxd в заявленных границах", tree.k === 7 && tree.maxd === 12, `k=${tree.k} maxd=${tree.maxd}`);
+  // ids корня — валидные индексы meta в границах.
+  const rootIds = tree.ids ?? [];
+  const inBounds = rootIds.every((x) => Number.isInteger(x) && x >= 0 && x < rows.length);
+  check("ids корня — целые в границах meta", inBounds, `${rootIds.length} ids`);
+  check("Σ n детей корня ≤ root.n",
+    Object.values(tree.c).reduce((s, v) => s + v.n, 0) <= tree.n,
+    `Σ=${Object.values(tree.c).reduce((s, v) => s + v.n, 0)}`);
+  // Счётчик узла 1.e4 c5 2.Nf3 — якорь против регресса сборки.
+  const e4 = tree.c?.e2e4;
+  const e4c5 = e4?.c?.c7c5;
+  const e4c5nf3 = e4c5?.seg ? null : e4c5?.c?.g1f3;
+  check("узел e4 c5 Nf3 существует, n > 15000", !!e4c5nf3 && e4c5nf3.n > 15000,
+    e4c5nf3 ? `n=${e4c5nf3.n}` : "узел не найден");
+}
+
 console.log(`\nИтого: ${pass} PASS, ${fail} FAIL`);
 process.exitCode = fail ? 1 : 0;

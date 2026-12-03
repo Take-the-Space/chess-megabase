@@ -13,16 +13,21 @@ pnpm install          # один раз
 pnpm --filter web dev # дев-сервер Astro (apps/web)
 pnpm --filter web build  # прод-сборка в apps/web/dist
 pnpm --filter web typecheck  # tsc -p tsconfig.check.json (проверка типов)
-node scripts/qa-smoke.mjs   # смоук-тест поиска/фильтров: 31 проверка против apps/web/public/data/meta.json
+node scripts/qa-smoke.mjs        # смоук поиска/фильтров/профиля: 42 проверки против apps/web/public/data/meta.json
+node scripts/profile-smoke.mjs   # смоук профиля игрока (buildProfile/filterGames player=): 25 проверок
 ```
 
 Требования: Node >= 20, pnpm 10 (workspace: `apps/web` + пакеты `packages/*`).
 
-Смоук-тест запускается без сборки и без браузера: он импортирует
-`apps/web/src/data/library.ts` напрямую (Node >= 22, type stripping) и сверяет
-поиск/фильтры с текущим `meta.json` — состав и порядок выдачи кириллицы,
-фолбэки, AND-фильтры, честный счётчик. Проверка приложения в сборке —
-`npx wrangler dev` (SPA-режим воркера, `http://127.0.0.1:8787/app/`).
+Смоук-тесты запускаются без сборки и без браузера: они импортируют
+`apps/web/src/data/library.ts` / `profile.ts` напрямую (Node >= 22,
+type stripping) и сверяют поиск/фильтры/профиль с текущим `meta.json` —
+состав и порядок выдачи кириллицы, фолбэки, AND-фильтры, честный счётчик,
+числа профиля (W/D/L, кривая, соперники). Проверка приложения в сборке —
+`npx wrangler dev` (SPA-режим воркера), E2E профиля —
+`node scripts/e2e-profile.mjs [BASE]` (нужны playwright-core и chromium,
+по умолчанию `http://127.0.0.1:4321/app/`, флаг `--prod` — против прода;
+ошибки fetch на спящий sail.box фильтруются как средовые).
 
 ## Деплой
 

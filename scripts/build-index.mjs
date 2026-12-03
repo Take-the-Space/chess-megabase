@@ -124,8 +124,11 @@ for (const n of allNames) if (!canon.has(n)) canon.set(n, stepA.get(n));
 // копии одной партии из разных источников (pgnmentor / lichess broadcast /
 // chess.com), где разное оформление movetext.
 function normMovetext(body) {
-  const i = body.indexOf("\n\n");
-  let mv = (i >= 0 ? body.slice(i + 2) : body).replace(/\r/g, "");
+  // CRLF (pgnmentor) → LF до поиска границы заголовка, иначе "\n\n" не
+  // находится, теги попадают в токен-стрим и hash не совпадает с LF-копией.
+  const flat = body.replace(/\r/g, "");
+  const i = flat.indexOf("\n\n");
+  let mv = i >= 0 ? flat.slice(i + 2) : flat;
   mv = mv.replace(/\{[^}]*\}/g, " "); // комментарии (включая [%clk]/[%eval])
   while (/\([^()]*\)/.test(mv)) mv = mv.replace(/\([^()]*\)/g, " "); // вариации
   mv = mv.replace(/;[^\n]*/g, " ");
@@ -135,11 +138,25 @@ function normMovetext(body) {
   mv = mv.replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/, "");
   return mv.replace(/\s+/g, " ").trim();
 }
+// Число полуходов по нормализованному токен-стриму. Пересчитываем на билде
+// для всех строк: у CRLF-pgnmentor-строк (например, весь Gukesh.pgn) plies
+// при инжесте получился 0.
+function countPlies(mv) {
+  let n = 0;
+  for (const t of mv.split(/\s+/)) {
+    if (!t || /^(1-0|0-1|1\/2-1\/2|\*)$/.test(t)) continue;
+    const s = t.replace(/^\d+\.{1,3}/, "").replace(/^\.\.\./, "");
+    if (s) n++;
+  }
+  return n;
+}
 const seen = new Map(); // key -> kept id
 const groupOf = new Map(); // kept id -> [ids]
 const rowById = new Map(rows.map((r) => [r.id, r]));
 for (const r of rows) {
-  const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(normMovetext(bodyOf(r))).digest("hex")}`;
+  const nmv = normMovetext(bodyOf(r));
+  r.plies = countPlies(nmv);
+  const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(nmv).digest("hex")}`;
   if (seen.has(key)) {
     const kept = seen.get(key);
     if (!groupOf.has(kept)) groupOf.set(kept, [kept]);

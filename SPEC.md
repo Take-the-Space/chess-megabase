@@ -467,3 +467,29 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
 7. IndexedDB-кеш клиента инвалидировался (ETag-механизм задачи A).
 8. SPEC/DOCS обновлены (источники, лицензии, якоря), коммиты, push main,
    wrangler deploy, бокс pgn-library — pause после работы.
+
+## Итоги задачи B (факт, 2026-12-03)
+- Инжест: pgnmentor +31 118 (10 якорей: Gukesh 2402, Erigaisi 4644,
+  Praggnanandhaa 2903, Abdusattorov 3436, Karpov 3529, Tal 2431, PolgarJ 1825,
+  Duda 5213, Wei 2066, Yu 2669); lichess broadcasts 2026-07..11 +1693
+  (07=279, 08=409, 09=241, 10=173, 11=591); chess.com +5099 (12 аккаунтов,
+  nakamura упёрся в кап 2000; gukesh/juditpolgar — архив пуст, проверено API).
+  Vidit отложен (нет на pgnmentor, chess.com не верифицирован).
+- Пересборка: 153 052 строк входа → 129 828 уникальных + 23 224 алиаса;
+  meta.json 17 852 568 байт (< 25 MiB). Дедуп усилился на 976 копий после
+  фикса CRLF (pgnmentor-файлы были CRLF: `indexOf("\n\n")` не находил границу
+  заголовка → теги попадали в hash, plies=0). WCh 2024 Ding–Gukesh — ровно
+  одна копия каждой из 14 партий (keeper ding-02102…02115).
+- Деплой: бокс — canonical 34 файла (90.3 MB), index.jsonl 153 052 строки,
+  library.sqlite пересобран; wrangler версия b2f27e26, ETag
+  W/«3dcfca2624e5821c49fffa229abef9d4». Бокс — pause после работы.
+- QA: целостность .data-out 0 bad; p=0 строки — 13/13 легитимные незыгранные
+  (forfeit/abandoned); пересчёт plies по всем 129 828 партиям — 0 мисматчей;
+  смоук прод — все пункты PASS (найденные «FAIL» e2e-фильтров — устаревшие
+  жёсткие числа старого meta: 5422→4345 Carlsen-белые, 32→16 Carlsen–Morozevich
+  после честного дедупа).
+- Свежесть: 27 из 34 якорей имеют партии 2026.07–12 (декабрь — только chess.com,
+  lichess-дампы доступны до 2026-11); без свежих — 7 легенд (karpov, kasparov,
+  kramnik, morozevich, polgarj, svidler, tal) — нет верифицированных
+  chess.com-аккаунтов и матчей Elo≥2500 в дампах. TWIC (~2 MB/нед) — запасной
+  канал OTB, не включён (ТЗ предписывает lichess dumps).

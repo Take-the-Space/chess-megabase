@@ -118,11 +118,22 @@ for (const n of allNames) if (!canon.has(n)) canon.set(n, stepA.get(n));
 // Пиновка якорей обеспечивается manual-мэпом (все варианты якорей перечислены явно);
 
 // ---------- 3. Дедупликация ----------
+// Нормализация movetext до токен-стрима ходов: без комментариев {...},
+// rest-of-line комментариев «;», NAG $n, вариаций (...), номеров ходов
+// («1.», «1...», компактное «1.e4»), знаков «!/?». Это позволяет схлопывать
+// копии одной партии из разных источников (pgnmentor / lichess broadcast /
+// chess.com), где разное оформление movetext.
 function normMovetext(body) {
   const i = body.indexOf("\n\n");
-  let mv = (i >= 0 ? body.slice(i + 2) : body).replace(/\r/g, "").trim();
+  let mv = (i >= 0 ? body.slice(i + 2) : body).replace(/\r/g, "");
+  mv = mv.replace(/\{[^}]*\}/g, " "); // комментарии (включая [%clk]/[%eval])
+  while (/\([^()]*\)/.test(mv)) mv = mv.replace(/\([^()]*\)/g, " "); // вариации
+  mv = mv.replace(/;[^\n]*/g, " ");
+  mv = mv.replace(/\$\d+/g, " ");
+  mv = mv.replace(/\d+\.{1,3}/g, " "); // номера ходов: «1. », «1... », компактное «1.e4»
+  mv = mv.replace(/[!?]+/g, "");
   mv = mv.replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/, "");
-  return mv.replace(/\s+/g, " ");
+  return mv.replace(/\s+/g, " ").trim();
 }
 const seen = new Map(); // key -> kept id
 const groupOf = new Map(); // kept id -> [ids]

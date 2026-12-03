@@ -15,6 +15,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { Chess, makeUci } from "chessops";
+import { parseSan } from "chessops/san";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, ".data-source");
@@ -221,6 +223,30 @@ function countPlies(mv) {
   }
   return n;
 }
+// ---------- D3: дерево позиций (uci-trie, 12 полуходов) ----------
+// SAN→UCI через chessops. Останавливаемся на первом непарсимом токене —
+// семантика обязана совпадать в scripts/tree-smoke.mjs, иначе независимый
+// пересчёт W/D/L не сойдётся.
+const TREE_MAXD = 12;
+function sanToUci(nmv, maxPlies) {
+  const pos = Chess.default();
+  const ucis = [];
+  for (const tok of nmv.split(" ")) {
+    if (!tok) continue;
+    if (ucis.length >= maxPlies) break;
+    let mv;
+    try { mv = parseSan(pos, tok); } catch { mv = undefined; }
+    if (!mv) break;
+    ucis.push(makeUci(mv));
+    pos.play(mv);
+  }
+  return ucis;
+}
+function headOfBody(body) {
+  const i = body.indexOf("\n\n");
+  return i >= 0 ? body.slice(0, i) : body;
+}
+
 const seen = new Map(); // key -> kept id
 const groupOf = new Map(); // kept id -> [ids]
 const rowById = new Map(rows.map((r) => [r.id, r]));
@@ -234,6 +260,10 @@ for (const r of rows) {
   r.weI = parseElo(tags.WhiteElo || r.we);
   r.beI = parseElo(tags.BlackElo || r.be);
   r.round = parseRound(tags.Round);
+  // D3: нестандартный старт — вне дебютного дерева; uci-путь до 12 полуходов
+  const head = headOfBody(body);
+  r.nonStd = /\[SetUp "1"\]/.test(head) || /\[FEN "/.test(head);
+  r.uci12 = r.nonStd ? null : sanToUci(nmv, TREE_MAXD);
   const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(nmv).digest("hex")}`;
   if (seen.has(key)) {
     const kept = seen.get(key);
@@ -325,6 +355,111 @@ if (metaOut.length !== keptIds.size) throw new Error("meta/index count mismatch"
 
 fs.writeFileSync(path.join(OUT, "meta.json"), JSON.stringify(metaOut));
 
+// ---------- D3: trie uci-путей (глубина 12 полуходов) ----------
+// Строим по kept-партиям в порядке metaOut → индексы ids стабильны в паре
+// с meta.json одной сборки. Партии с нестандартным стартом не индексируются
+// (счётчик — в отчёте и stdout).
+const gameElo = new Float64Array(metaOut.length);
+const gameDate = new Array(metaOut.length).fill("");
+const treeRoot = { n: 0, w: 0, d: 0, l: 0, emax: 0, esum: 0, ecnt: 0, ids: [], c: {} };
+const better = (a, b) => { // id-индекс meta: Elo-сумма убыв. → дата убыв. → индекс
+  const ea = gameElo[a], eb = gameElo[b];
+  if (ea !== eb) return ea > eb;
+  if (gameDate[a] !== gameDate[b]) return gameDate[a] > gameDate[b];
+  return a < b;
+};
+function treeBump(nd, mi, res) {
+  nd.n++;
+  if (res === "1-0") nd.w++; else if (res === "0-1") nd.l++; else if (res === "1/2-1/2") nd.d++;
+  const elo = gameElo[mi];
+  if (elo > 0) { if (elo > nd.emax) nd.emax = elo; nd.esum += elo; nd.ecnt++; }
+  const ids = nd.ids;
+  if (ids.length < 20) {
+    let lo = 0, hi = ids.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (better(mi, ids[mid])) hi = mid; else lo = mid + 1; }
+    ids.splice(lo, 0, mi);
+  } else if (better(mi, ids[19])) {
+    let lo = 0, hi = 19;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (better(mi, ids[mid])) hi = mid; else lo = mid + 1; }
+    ids.splice(lo, 0, mi); ids.pop();
+  }
+}
+let treeIndexed = 0, treeExcluded = 0, treeZeroPly = 0;
+for (let mi = 0; mi < metaOut.length; mi++) {
+  const r = rowById.get(metaOut[mi].i);
+  if (r.nonStd) { treeExcluded++; continue; }
+  const weI = r.weI || 0, beI = r.beI || 0;
+  gameElo[mi] = (weI > 0 || beI > 0) ? weI + beI : 0;
+  gameDate[mi] = r.d || "";
+  treeIndexed++;
+  if (!r.uci12 || !r.uci12.length) treeZeroPly++;
+  treeBump(treeRoot, mi, r.r);
+  let nd = treeRoot;
+  for (const u of r.uci12 || []) {
+    nd.c[u] ??= { n: 0, w: 0, d: 0, l: 0, emax: 0, esum: 0, ecnt: 0, ids: [], c: {} };
+    nd = nd.c[u];
+    treeBump(nd, mi, r.r);
+  }
+}
+
+// Сериализация: узлы глубин 0..K в tree.json (K — максимум, при котором файл
+// ≤ 4 МиБ); глубже — чанки /data/tree/<uci-путь через ->.json (дети узла K,
+// полные поддеревья до 12 полуходов). Узел K с продолжениями получает seg:1.
+function treeSer(node, depth, K) {
+  const o = { n: node.n, w: node.w, d: node.d, l: node.l, emax: node.emax, eavg: node.ecnt ? Math.round(node.esum / node.ecnt) : 0, ids: node.ids };
+  if (depth < K) {
+    const c = {};
+    for (const u in node.c) c[u] = treeSer(node.c[u], depth + 1, K);
+    if (Object.keys(c).length) o.c = c;
+  } else if (Object.keys(node.c).length) o.seg = 1;
+  return o;
+}
+function treeCount(node) { let x = 1; for (const u in node.c) x += treeCount(node.c[u]); return x; }
+const TREE_LIMIT = 4 * 1024 * 1024;
+let treeK = 0, treeStr = "";
+for (let k = 1; k <= TREE_MAXD; k++) {
+  const doc = treeSer(treeRoot, 0, k);
+  doc.k = k; doc.maxd = TREE_MAXD;
+  const s = JSON.stringify(doc);
+  if (Buffer.byteLength(s) > TREE_LIMIT) break;
+  treeK = k; treeStr = s;
+}
+if (!treeK) { // крайний случай: даже 1 полуход > 4 МиБ — сегментируем от корня
+  const doc = treeSer(treeRoot, 0, 0);
+  doc.k = 0; doc.maxd = TREE_MAXD;
+  treeStr = JSON.stringify(doc);
+}
+const treeSize = Buffer.byteLength(treeStr);
+const treeNodes = treeCount(treeRoot);
+fs.writeFileSync(path.join(OUT, "tree.json"), treeStr);
+const PUB_DATA = path.join(ROOT, "apps/web/public/data");
+const TREE_DIR = path.join(OUT, "tree");
+const PUB_TREE = path.join(PUB_DATA, "tree");
+fs.rmSync(TREE_DIR, { recursive: true, force: true });
+fs.rmSync(PUB_TREE, { recursive: true, force: true });
+let treeChunks = 0, treeChunkBytes = 0;
+if (treeK < TREE_MAXD) {
+  fs.mkdirSync(TREE_DIR, { recursive: true });
+  fs.mkdirSync(PUB_TREE, { recursive: true });
+  const walk = (node, pathUci, depth) => {
+    if (depth === treeK) {
+      if (!Object.keys(node.c).length) return;
+      const name = pathUci.length ? pathUci.join("-") : "root";
+      const obj = {};
+      for (const u in node.c) obj[u] = treeSer(node.c[u], depth + 1, TREE_MAXD);
+      const s = JSON.stringify(obj);
+      fs.writeFileSync(path.join(TREE_DIR, name + ".json"), s);
+      fs.writeFileSync(path.join(PUB_TREE, name + ".json"), s);
+      treeChunks++; treeChunkBytes += Buffer.byteLength(s);
+      return;
+    }
+    for (const u in node.c) walk(node.c[u], [...pathUci, u], depth + 1);
+  };
+  walk(treeRoot, [], 0);
+}
+fs.mkdirSync(PUB_DATA, { recursive: true });
+fs.copyFileSync(path.join(OUT, "tree.json"), path.join(PUB_DATA, "tree.json"));
+
 // ---------- 5. Отчёт ----------
 const anchorAfter = new Map();
 for (const m of metaOut) {
@@ -371,6 +506,7 @@ const covOut = (m) => Object.fromEntries([...m].sort().map(([k, [t, y]]) => [k, 
 report.eloCoverage = covOut(eloCov);
 report.roundCoverage = covOut(roundCov);
 report.eloTotal = covOut(new Map([["all", [metaOut.length, metaOut.filter((m) => m.we > 0 && m.be > 0).length]]])).all;
+report.tree = { k: treeK, maxd: TREE_MAXD, nodes: treeNodes, chunks: treeChunks, indexedGames: treeIndexed, excludedNonStandard: treeExcluded, zeroPly: treeZeroPly, sizeBytes: treeSize, chunkBytes: treeChunkBytes };
 fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 1));
 
 console.log("input rows:", rows.length);
@@ -385,3 +521,5 @@ console.log("elo total (both sides):", report.eloTotal.withElo, "/", report.eloT
 console.log("round coverage:", JSON.stringify(report.roundCoverage));
 console.log("per-anchor before -> after:");
 for (const a of anchorOrder) console.log(`  ${a}: ${anchorBefore.get(a) || 0} -> ${anchorAfter.get(a) || 0}`);
+console.log(`tree: K=${treeK} (maxd ${TREE_MAXD}) | nodes ${treeNodes} | indexed ${treeIndexed} | zero-ply ${treeZeroPly} | excluded non-standard ${treeExcluded}`);
+console.log(`tree.json: ${treeSize} bytes (${(treeSize / 1048576).toFixed(2)} MB) | chunks ${treeChunks} (${(treeChunkBytes / 1048576).toFixed(2)} MB)`);

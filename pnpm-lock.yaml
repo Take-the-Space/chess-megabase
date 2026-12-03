@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      chessops:
+        specifier: ^0.15.1
+        version: 0.15.1
     devDependencies:
       typescript:
         specifier: ^6.0.3

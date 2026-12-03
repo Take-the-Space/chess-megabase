@@ -15,5 +15,8 @@
   "devDependencies": {
     "typescript": "^6.0.3",
     "wrangler": "^4.42.0"
+  },
+  "dependencies": {
+    "chessops": "^0.15.1"
   }
 }

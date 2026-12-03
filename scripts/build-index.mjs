@@ -188,6 +188,30 @@ function normMovetext(body) {
 // Число полуходов по нормализованному токен-стриму. Пересчитываем на билде
 // для всех строк: у CRLF-pgnmentor-строк (например, весь Gukesh.pgn) plies
 // при инжесте получился 0.
+// ----------
+// D1a: Elo и раунд из заголовков тел (we/be целые, 0 при отсутствии;
+// round — строка, «-»/«?»/пустое → null). Рейтинги берём из тела PGN
+// (единственный источник истины; index.jsonl.we/be — то же самое для
+// chess.com/pgnmentor, но тела надёжнее и покрывают broadcast).
+function parseHeaderTags(body) {
+  const end = body.indexOf("\n\n");
+  const head = end >= 0 ? body.slice(0, end) : body;
+  const t = {};
+  for (const tag of ["WhiteElo", "BlackElo", "Round"]) {
+    const m = new RegExp(`\\[${tag} "([^"]*)"\\]`).exec(head);
+    if (m) t[tag] = m[1];
+  }
+  return t;
+}
+function parseElo(v) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function parseRound(v) {
+  if (!v) return null;
+  const s = String(v).trim();
+  return s === "-" || s === "?" || s === "" ? null : s;
+}
 function countPlies(mv) {
   let n = 0;
   for (const t of mv.split(/\s+/)) {
@@ -202,8 +226,14 @@ const groupOf = new Map(); // kept id -> [ids]
 const rowById = new Map(rows.map((r) => [r.id, r]));
 for (const r of rows) {
   r.tc = classifyTc(r); // задача C: поле tc (дедуп-ключ ниже tc не включает)
-  const nmv = normMovetext(bodyOf(r));
+  const body = bodyOf(r);
+  const nmv = normMovetext(body);
   r.plies = countPlies(nmv);
+  // D1a: Elo/раунд из заголовка тела
+  const tags = parseHeaderTags(body);
+  r.weI = parseElo(tags.WhiteElo || r.we);
+  r.beI = parseElo(tags.BlackElo || r.be);
+  r.round = parseRound(tags.Round);
   const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(nmv).digest("hex")}`;
   if (seen.has(key)) {
     const kept = seen.get(key);
@@ -263,21 +293,27 @@ for (const src of [...srcCache.keys()].sort()) {
 const indexOut = [];
 for (const r of rows) if (keptIds.has(r.id)) {
   const loc = newLoc.get(r.id);
-  indexOut.push({ id: r.id, src: loc.src, off: loc.off, len: loc.len, w: canon.get(r.w), b: canon.get(r.b), we: r.we, be: r.be, r: r.r, d: r.d, e: r.e, s: r.s, eco: r.eco, plies: r.plies });
+  indexOut.push({ id: r.id, src: loc.src, off: loc.off, len: loc.len, w: canon.get(r.w), b: canon.get(r.b), we: r.we, be: r.be, ro: r.round, r: r.r, d: r.d, e: r.e, s: r.s, eco: r.eco, plies: r.plies });
 }
 for (const [alias, kept] of [...aliasTo].sort((a, b) => a[0].localeCompare(b[0]))) {
   const kr = rowById.get(kept);
   const loc = newLoc.get(kept);
-  indexOut.push({ id: alias, src: loc.src, off: loc.off, len: loc.len, w: canon.get(kr.w), b: canon.get(kr.b), we: kr.we, be: kr.be, r: kr.r, d: kr.d, e: kr.e, s: kr.s, eco: kr.eco, plies: kr.plies });
+  indexOut.push({ id: alias, src: loc.src, off: loc.off, len: loc.len, w: canon.get(kr.w), b: canon.get(kr.b), we: kr.we, be: kr.be, ro: kr.round, r: kr.r, d: kr.d, e: kr.e, s: kr.s, eco: kr.eco, plies: kr.plies });
 }
 fs.writeFileSync(path.join(OUT, "index.jsonl"), indexOut.map((r) => JSON.stringify(r)).join("\n") + "\n");
 
-// meta.json: только уникальные, порядок как в текущем (якорь → id)
+// meta.json: только уникальные, порядок как в текущем (якорь → id).
+// D1a: we/be (целые, 0 если нет) и ro (раунд; «-»/«?» → не пишем — экономия
+// размера, а смысловой нагрузки нет). Размер контролируем ниже (<22 МБ).
 const metaOut = [];
 for (const a of anchorOrder) {
   for (const r of rows) {
     if (!keptIds.has(r.id) || r.id.split("-")[0] !== a) continue;
-    metaOut.push({ i: r.id, w: canon.get(r.w), b: canon.get(r.b), r: r.r, d: r.d, e: r.e, eco: r.eco, p: r.plies, tc: r.tc });
+    const m = { i: r.id, w: canon.get(r.w), b: canon.get(r.b), r: r.r, d: r.d, e: r.e, eco: r.eco, p: r.plies, tc: r.tc };
+    // D1a: we/be всегда; ro (раунд) в meta НЕ попадает — с ним 22.5 МБ > бюджета
+    // 22 МБ (см. SPEC D1a). Раунд сохраняется в index.jsonl (артефакт на боксе).
+    if (r.weI > 0 || r.beI > 0) { m.we = r.weI; m.be = r.beI; }
+    metaOut.push(m);
   }
 }
 
@@ -315,11 +351,37 @@ const report = {
   })),
   merges: mergeGroups.sort((x, y) => x.surname.localeCompare(y.surname)),
 };
+// D1a: покрытие Elo и раундов по источникам (chess.com / lichess broadcast / pgnmentor)
+const srcKind = (r) =>
+  /^Chess\.com online/.test(r.e || "") ? "chesscom"
+  : /lichess/i.test(r.s || "") ? "broadcast"
+  : "pgnmentor";
+const eloCov = new Map(); // kind -> [total, bothElo]
+const roundCov = new Map(); // kind -> [total, hasRound]
+for (const r of rows) if (keptIds.has(r.id)) {
+  const k = srcKind(r);
+  const e = eloCov.get(k) || [0, 0];
+  e[0]++; if (r.weI > 0 && r.beI > 0) e[1]++;
+  eloCov.set(k, e);
+  const c = roundCov.get(k) || [0, 0];
+  c[0]++; if (r.round) c[1]++;
+  roundCov.set(k, c);
+}
+const covOut = (m) => Object.fromEntries([...m].sort().map(([k, [t, y]]) => [k, { total: t, withElo: y, pct: +(100 * y / t).toFixed(1) }]));
+report.eloCoverage = covOut(eloCov);
+report.roundCoverage = covOut(roundCov);
+report.eloTotal = covOut(new Map([["all", [metaOut.length, metaOut.filter((m) => m.we > 0 && m.be > 0).length]]])).all;
 fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 1));
 
 console.log("input rows:", rows.length);
 console.log("unique games:", keptIds.size, "| aliases:", aliasTo.size);
 console.log("name variants:", allNames.length, "->", new Set([...canon.values()]).size);
 console.log("auto-merge groups:", mergeGroups.length);
+const fs1 = fs.statSync(path.join(OUT, "meta.json"));
+console.log("meta.json size:", fs1.size, "bytes", `(${(fs1.size / 1024 / 1024).toFixed(2)} MB)`);
+console.log("elo coverage (kept, by source):");
+for (const [k, v] of Object.entries(report.eloCoverage)) console.log(`  ${k}: ${v.withElo}/${v.total} (${v.pct}%)`);
+console.log("elo total (both sides):", report.eloTotal.withElo, "/", report.eloTotal.total, `(${report.eloTotal.pct}%)`);
+console.log("round coverage:", JSON.stringify(report.roundCoverage));
 console.log("per-anchor before -> after:");
 for (const a of anchorOrder) console.log(`  ${a}: ${anchorBefore.get(a) || 0} -> ${anchorAfter.get(a) || 0}`);

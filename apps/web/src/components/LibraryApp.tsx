@@ -18,6 +18,7 @@ import type { Key } from "@chess-starter/chess";
 import { fetchGameBody, filterGames, formatMeta, loadMeta } from "../data/library.ts";
 import type { GameFilters, MetaRow, ResultFilter, TcFilter } from "../data/library.ts";
 import { FilterBar, type FilterField } from "./FilterBar.tsx";
+import { PlayerProfile } from "./PlayerProfile.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
 interface Frame {
@@ -131,22 +132,30 @@ function parseResult(raw: string | null | undefined): ResultFilter {
   return (RESULT_VALUES as readonly string[]).includes(value) ? (value as ResultFilter) : "";
 }
 
-/** Фильтры из ссылки: ?w=белые&b=чёрные&q=уточнение&tc=blitz&result=1-0. */
+/**
+ * Фильтры и профиль из ссылки: ?w=белые&b=чёрные&p=игрок&q=уточнение
+ * &tc=blitz&result=1-0, профиль — ?player=каноническое-имя.
+ */
 function urlFilters(): {
   white: string;
   black: string;
+  player: string;
   query: string;
   tc: TcFilter;
   result: ResultFilter;
+  profile: string;
 } {
-  if (typeof window === "undefined") return { white: "", black: "", query: "", tc: "", result: "" };
+  if (typeof window === "undefined")
+    return { white: "", black: "", player: "", query: "", tc: "", result: "", profile: "" };
   const params = new URLSearchParams(window.location.search);
   return {
     white: params.get("w")?.trim() ?? "",
     black: params.get("b")?.trim() ?? "",
+    player: params.get("p")?.trim() ?? "",
     query: params.get("q")?.trim() ?? "",
     tc: parseTc(params.get("tc")),
     result: parseResult(params.get("result")),
+    profile: tidyName(params.get("player") ?? ""),
   };
 }
 
@@ -160,6 +169,7 @@ function syncUrl(filters: GameFilters) {
   };
   put("w", filters.white);
   put("b", filters.black);
+  put("p", filters.player);
   put("q", filters.query);
   put("tc", filters.tc);
   put("result", filters.result);
@@ -178,16 +188,27 @@ export function LibraryApp() {
 
   const [white, setWhite] = createSignal(initial.white);
   const [black, setBlack] = createSignal(initial.black);
+  const [player, setPlayer] = createSignal(initial.player);
   const [query, setQuery] = createSignal(initial.query);
   const [tc, setTc] = createSignal<TcFilter>(initial.tc);
   const [result, setResult] = createSignal<ResultFilter>(initial.result);
+
+  /** Открытый профиль: точное каноническое имя из row.w / row.b. */
+  const [profileName, setProfileName] = createSignal(initial.profile);
 
   /** Сколько строк держим в выборке: 60, 120, 180… */
   const [limit, setLimit] = createSignal(PAGE);
   const [total, setTotal] = createSignal(0);
   const [results, setResults] = createSignal<MetaRow[]>([]);
   /** Фильтры, которым соответствуют показанные результаты (для счётчика). */
-  const [applied, setApplied] = createSignal<GameFilters>({ ...initial });
+  const [applied, setApplied] = createSignal<GameFilters>({
+    white: initial.white,
+    black: initial.black,
+    player: initial.player,
+    query: initial.query,
+    tc: initial.tc,
+    result: initial.result,
+  });
 
   /** Выбор подсказки/сброс поля применяются без дебаунса. */
   let immediate = true;
@@ -282,6 +303,7 @@ export function LibraryApp() {
     const filters: GameFilters = {
       white: tidyName(white()),
       black: tidyName(black()),
+      player: tidyName(player()),
       query: query(),
       tc: tc(),
       result: result(),
@@ -330,11 +352,53 @@ export function LibraryApp() {
     setLimit((value) => value + PAGE);
   };
 
+  /** Открыть профиль по каноническому имени; фильтры и доска не трогаются. */
+  const openProfile = (name: string) => {
+    const exact = tidyName(name);
+    if (exact) setProfileName(exact);
+  };
+
+  const closeProfile = () => setProfileName("");
+
+  /**
+   * «Партии игрока»: player=имя, белые/чёрные и query очищаются (tc/result —
+   * это отдельные сегменты, их не сбрасываем). Панель профиля закрывается.
+   */
+  const applyPlayer = (name: string, q = "") => {
+    immediate = true;
+    setLimit(PAGE);
+    setWhite("");
+    setBlack("");
+    setPlayer(tidyName(name));
+    setQuery(q);
+    setProfileName("");
+  };
+
+  /** Снять фильтр «игрок» из чипа. */
+  const clearPlayer = () => {
+    immediate = true;
+    setLimit(PAGE);
+    setPlayer("");
+  };
+
+  // Профиль в ссылке: ?player=имя (без записи в историю).
+  createEffect(() => {
+    if (typeof window === "undefined") return;
+    const name = profileName();
+    const url = new URL(window.location.href);
+    const current = url.searchParams.get("player") ?? "";
+    if (current === name) return;
+    if (name) url.searchParams.set("player", name);
+    else url.searchParams.delete("player");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  });
+
   /** Заполнен ли хотя бы один фильтр (по применённому состоянию). */
   const filtered = () =>
     Boolean(
       (applied().white ?? "").trim() ||
         (applied().black ?? "").trim() ||
+        (applied().player ?? "").trim() ||
         (applied().query ?? "").trim() ||
         applied().tc ||
         applied().result,
@@ -399,7 +463,6 @@ export function LibraryApp() {
   onCleanup(() => lofi.stop());
 
   const resultOf = (row: MetaRow) => RESULT_RU[row.r] ?? row.r;
-  const whose = (name: string, focus?: string) => (focus && name === focus ? "text-signal" : "");
 
   return (
     <div class="mx-auto w-full max-w-[1080px] px-4 pb-10">
@@ -440,6 +503,22 @@ export function LibraryApp() {
         </Show>
       </div>
 
+      {/* Профиль игрока — в потоке над выдачей и доской; доска живёт ниже. */}
+      <Show when={booted() ? profileName() : ""}>
+        {(name) => (
+          <div class="pb-4">
+            <PlayerProfile
+              rows={meta()}
+              name={name()}
+              onClose={closeProfile}
+              onGames={(who) => applyPlayer(who)}
+              onEco={(who, group) => applyPlayer(who, group)}
+              onOpponent={(who) => openProfile(who)}
+            />
+          </div>
+        )}
+      </Show>
+
       <div class="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
         {/* Результаты */}
         <div class="panel max-h-[70vh] overflow-y-auto p-3 lg:max-h-[720px]">
@@ -449,34 +528,72 @@ export function LibraryApp() {
               <span class="label tabular-nums">{gamesFound(total())}</span>
             </Show>
           </div>
+          <Show when={booted() && (applied().player ?? "").trim()}>
+            <div class="mt-2 px-1">
+              <span class="lib-player-chip">
+                <span class="lib-player-chip-label">{applied().player}</span>
+                <button
+                  type="button"
+                  class="lib-player-chip-x"
+                  aria-label="Сбросить фильтр по игроку"
+                  title="Сбросить фильтр по игроку"
+                  onClick={clearPlayer}
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+          </Show>
           <div class="mt-2 grid gap-1">
             <For each={results()}>
               {(row) => (
-                <button
-                  class={`border-l-2 px-2 py-1.5 text-left transition-colors min-w-0 ${
+                <div
+                  class={`relative border-l-2 transition-colors ${
                     current()?.i === row.i
                       ? "border-signal bg-panel-2"
                       : "border-transparent hover:border-line hover:bg-panel-2"
                   }`}
-                  onClick={() => void pickGame(row)}
                 >
-                  <span class="block truncate text-sm">
-                    <span class={whose(row.w, current()?.w)}>{row.w}</span>
-                    <span class="text-faint"> — </span>
-                    <span class={whose(row.b, current()?.b)}>{row.b}</span>
-                  </span>
-                  {/* Вторая строка: текст первым, дальше нейтральные бейджи;
-                      на 360px переносится, бейджи не рвутся (nowrap). */}
-                  <span class="lib-meta">
-                    <span class="muted meta-text">{formatMeta(row)}</span>
-                    <Show when={row.r !== "*"}>
-                      <span class="meta-badge">{resultOf(row)}</span>
-                    </Show>
-                    <Show when={tcLabel(row.tc)}>
-                      {(label) => <span class="meta-badge">{label()}</span>}
-                    </Show>
-                  </span>
-                </button>
+                  {/* Прозрачная кнопка-оверлей: вся карточка открывает партию. */}
+                  <button
+                    type="button"
+                    class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
+                    aria-label={`Открыть партию ${row.w} — ${row.b}`}
+                    onClick={() => void pickGame(row)}
+                  />
+                  <div class="pointer-events-none relative z-20 px-2 py-1.5">
+                    <span class="block truncate text-sm">
+                      <button
+                        type="button"
+                        class="lib-card-name pointer-events-auto"
+                        title={`Профиль: ${row.w}`}
+                        onClick={() => openProfile(row.w)}
+                      >
+                        {row.w}
+                      </button>
+                      <span class="text-faint"> — </span>
+                      <button
+                        type="button"
+                        class="lib-card-name pointer-events-auto"
+                        title={`Профиль: ${row.b}`}
+                        onClick={() => openProfile(row.b)}
+                      >
+                        {row.b}
+                      </button>
+                    </span>
+                    {/* Вторая строка: текст первым, дальше нейтральные бейджи;
+                        на 360px переносится, бейджи не рвутся (nowrap). */}
+                    <span class="lib-meta">
+                      <span class="muted meta-text">{formatMeta(row)}</span>
+                      <Show when={row.r !== "*"}>
+                        <span class="meta-badge">{resultOf(row)}</span>
+                      </Show>
+                      <Show when={tcLabel(row.tc)}>
+                        {(label) => <span class="meta-badge">{label()}</span>}
+                      </Show>
+                    </span>
+                  </div>
+                </div>
               )}
             </For>
 
@@ -572,7 +689,24 @@ export function LibraryApp() {
                 <Show when={current()} fallback={null}>
                   {(c) => (
                     <span class="section-title">
-                      {c().w} — {c().b} {resultOf(c())}
+                      <button
+                        type="button"
+                        class="lib-card-name"
+                        title={`Профиль: ${c().w}`}
+                        onClick={() => openProfile(c().w)}
+                      >
+                        {c().w}
+                      </button>
+                      <span class="text-faint"> — </span>
+                      <button
+                        type="button"
+                        class="lib-card-name"
+                        title={`Профиль: ${c().b}`}
+                        onClick={() => openProfile(c().b)}
+                      >
+                        {c().b}
+                      </button>
+                      <span> {resultOf(c())}</span>
                     </span>
                   )}
                 </Show>

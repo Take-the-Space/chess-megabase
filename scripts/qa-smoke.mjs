@@ -15,6 +15,8 @@ import {
   suggestPlayers,
   playerIndex,
 } from "../apps/web/src/data/library.ts";
+import { buildProfile } from "../apps/web/src/data/profile.ts";
+import { fideProfileUrl } from "../apps/web/src/data/fide.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -203,6 +205,27 @@ check("Morozevich limit=10 → 10 хитов, отсортированы по д
   moro.length === 10 && moro.every((r, i) =>
     i === 0 || moro[i - 1].d.localeCompare(r.d) >= 0));
 check("Пустой запрос → []", searchGames(rows, "   ", 60).length === 0);
+
+/* ---------- Профиль игрока (задача D2) ---------- */
+// Независимый пересчёт: точное имя, любым цветом; W/D/L за белых.
+const carlsenRowsIndep = rows.filter((r) => r.w === "Carlsen,Magnus" || r.b === "Carlsen,Magnus");
+const carlsenWinsWhiteIndep = carlsenRowsIndep.filter((r) => r.w === "Carlsen,Magnus" && r.r === "1-0").length;
+const profile = buildProfile(rows, "Carlsen,Magnus");
+check("Профиль Карлсена: games = независимому пересчёту", profile.games === carlsenRowsIndep.length, String(profile.games));
+check("Профиль Карлсена: годы 2001–2026", profile.years?.from === 2001 && profile.years?.to === 2026, JSON.stringify(profile.years));
+check("Профиль Карлсена: кривая непуста и без нулей", profile.rating.length > 100 && profile.rating.every((pt) => pt.elo > 0), `${profile.rating.length} точек`);
+check("Профиль Карлсена: победы белыми = пересчёту", profile.white.wins === carlsenWinsWhiteIndep, `${profile.white.wins}`);
+check("Профиль Карлсена: соперники отсортированы по партиям",
+  profile.opponents.length === 10 &&
+  profile.opponents.every((o, i, a) => i === 0 || a[i - 1].games >= o.games));
+check("Профиль неизвестного: пусто без ошибок", buildProfile(rows, "Никого,Такого").games === 0);
+check("filterGames player=Карлсен: total = пересчёту",
+  filterGames(rows, { player: "Carlsen,Magnus" }).total === carlsenRowsIndep.length);
+check("filterGames player= не ломает white=",
+  filterGames(rows, { white: "Carlsen,Magnus" }).total === profile.white.games);
+check("fideProfileUrl Карлсен → ratings.fide.com", fideProfileUrl("Carlsen,Magnus") === "https://ratings.fide.com/profile/1503014");
+check("fideProfileUrl Tal → null (привязка не подтверждена)", fideProfileUrl("Tal,Mihail") === null);
+check("fideProfileUrl неизвестный → null", fideProfileUrl("Никого,Такого") === null);
 
 console.log(`\nИтого: ${pass} PASS, ${fail} FAIL`);
 process.exitCode = fail ? 1 : 0;

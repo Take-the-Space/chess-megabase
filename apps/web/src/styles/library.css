@@ -60,3 +60,533 @@
     gap: 3px 6px;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Профиль игрока (D2-2): панель в потоке над выдачей и доской.        */
+/* Только токены кита: рамки вместо теней, radius 4px, mono для чисел. */
+/* ------------------------------------------------------------------ */
+
+.profile-panel {
+  padding: 16px;
+}
+
+.profile-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.profile-head-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.profile-back {
+  justify-self: start;
+  min-height: 40px;
+  margin-left: -6px;
+}
+
+.profile-name {
+  margin: 0;
+  font-family: var(--kit-font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--kit-text);
+  overflow-wrap: anywhere;
+}
+
+.profile-sub {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--kit-muted);
+}
+
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-blocks {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.profile-block {
+  min-width: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--kit-line);
+}
+
+.profile-block-title {
+  margin: 0 0 10px;
+  font-family: var(--kit-font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--kit-text);
+}
+
+@media (width >= 720px) {
+  .profile-blocks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px;
+  }
+
+  .profile-block--wide {
+    grid-column: 1 / -1;
+  }
+}
+
+/* -------- Рейтинговая кривая -------- */
+
+.profile-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 760px;
+}
+
+.profile-chart-grid line {
+  stroke: var(--kit-line);
+  stroke-width: 1;
+}
+
+.profile-chart-line {
+  fill: none;
+  stroke: var(--kit-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.profile-dot {
+  fill: var(--kit-text);
+  transition: fill var(--kit-motion);
+}
+
+.profile-dot:hover {
+  fill: var(--kit-signal);
+}
+
+.profile-chart-label {
+  fill: var(--kit-faint);
+  font-family: var(--kit-font-mono);
+  font-size: 11px;
+}
+
+@media (width <= 640px) {
+  /* viewBox сжимается до ~360px: подписи крупнее в юнитах, чтобы читались. */
+  .profile-chart-label {
+    font-size: 16px;
+  }
+}
+
+/* -------- W / D / L -------- */
+
+.profile-wdl {
+  display: grid;
+  gap: 10px;
+}
+
+.profile-wdl-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-wdl-label {
+  font-size: 12px;
+  color: var(--kit-muted);
+}
+
+.profile-wdl-bar {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid var(--kit-line);
+  border-radius: 2px;
+  background: var(--kit-panel);
+}
+
+.profile-wdl-seg {
+  display: block;
+  height: 100%;
+}
+
+.profile-wdl-seg--wins {
+  background: var(--kit-positive);
+}
+
+.profile-wdl-seg--draws {
+  background: var(--kit-line-strong);
+}
+
+.profile-wdl-seg--losses {
+  background: var(--kit-negative);
+}
+
+.profile-wdl-nums {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.profile-wdl-num--win {
+  color: var(--kit-positive);
+}
+
+.profile-wdl-num--draw {
+  color: var(--kit-muted);
+}
+
+.profile-wdl-num--loss {
+  color: var(--kit-negative);
+}
+
+.profile-legend {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11px;
+  color: var(--kit-faint);
+}
+
+.profile-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.profile-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.profile-swatch--win {
+  background: var(--kit-positive);
+}
+
+.profile-swatch--draw {
+  background: var(--kit-line-strong);
+}
+
+.profile-swatch--loss {
+  background: var(--kit-negative);
+}
+
+/* -------- ECO-группы -------- */
+
+.profile-eco {
+  display: grid;
+  gap: 2px;
+}
+
+.profile-eco-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 40px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--kit-motion),
+    background-color var(--kit-motion);
+}
+
+.profile-eco-row:hover {
+  border-color: var(--kit-line);
+  background: var(--kit-panel-2);
+}
+
+.profile-eco-row:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: 1px;
+}
+
+.profile-eco-letter {
+  font-family: var(--kit-font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--kit-text);
+}
+
+.profile-eco-bar {
+  height: 6px;
+  overflow: hidden;
+  border: 1px solid var(--kit-line);
+  border-radius: 2px;
+  background: var(--kit-panel);
+}
+
+.profile-eco-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--kit-muted);
+}
+
+.profile-eco-count {
+  font-size: 12px;
+  color: var(--kit-text);
+}
+
+.profile-eco-vars {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--kit-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* -------- Соперники -------- */
+
+.profile-opps {
+  display: grid;
+  gap: 2px;
+}
+
+.profile-opp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--kit-motion),
+    background-color var(--kit-motion);
+}
+
+.profile-opp:hover {
+  border-color: var(--kit-line);
+  background: var(--kit-panel-2);
+}
+
+.profile-opp:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: 1px;
+}
+
+.profile-opp-name {
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--kit-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.profile-opp-games {
+  font-size: 12px;
+  color: var(--kit-muted);
+  white-space: nowrap;
+}
+
+.profile-opp-balance {
+  font-size: 12px;
+  color: var(--kit-faint);
+  text-align: right;
+}
+
+.profile-opp-balance--pos {
+  color: var(--kit-positive);
+}
+
+.profile-opp-balance--neg {
+  color: var(--kit-negative);
+}
+
+/* -------- Контроль времени -------- */
+
+.profile-tc {
+  display: grid;
+  gap: 10px;
+}
+
+.profile-tc-bar {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid var(--kit-line);
+  border-radius: 2px;
+  background: var(--kit-panel);
+}
+
+.profile-tc-seg {
+  display: block;
+  height: 100%;
+}
+
+.profile-tc-seg--classical {
+  background: var(--kit-muted);
+}
+
+.profile-tc-seg--rapid {
+  background: var(--kit-line-strong);
+}
+
+.profile-tc-seg--blitz {
+  background: var(--kit-faint);
+}
+
+.profile-tc-seg--bullet {
+  background: var(--kit-signal);
+}
+
+.profile-tc-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.profile-tc-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.profile-tc-cell .label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.profile-tc-num {
+  font-size: 14px;
+}
+
+/* -------- Имена в выдаче и заголовке партии -------- */
+
+.lib-card-name {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition:
+    color var(--kit-motion),
+    text-decoration-color var(--kit-motion);
+}
+
+.lib-card-name:hover {
+  color: var(--kit-signal);
+  text-decoration-color: currentColor;
+}
+
+.lib-card-name:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: 1px;
+}
+
+/* -------- Чип активного фильтра «игрок» -------- */
+
+.lib-player-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding-left: 10px;
+  border: 1px solid var(--kit-line-strong);
+  border-radius: var(--kit-radius);
+  background: var(--kit-panel-2);
+  font-size: 12px;
+  color: var(--kit-text);
+}
+
+.lib-player-chip-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lib-player-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: var(--kit-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lib-player-chip-x:hover {
+  background: var(--kit-panel);
+  color: var(--kit-text);
+}
+
+.lib-player-chip-x:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+@media (width <= 480px) {
+  .profile-panel {
+    padding: 12px;
+  }
+
+  .profile-actions {
+    width: 100%;
+  }
+
+  .profile-actions .btn {
+    flex: 1 1 140px;
+    justify-content: center;
+    min-height: 40px;
+  }
+
+  .profile-wdl-row {
+    grid-template-columns: 46px minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
+  .profile-tc-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (width <= 420px) {
+  .profile-opp {
+    grid-template-columns: minmax(0, 1fr) auto 36px;
+    gap: 6px;
+  }
+}

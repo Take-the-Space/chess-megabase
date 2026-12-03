@@ -20,6 +20,52 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, ".data-source");
 const OUT = path.join(ROOT, ".data-out");
 const glossary = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "players.json"), "utf8"));
+const tcMap = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "tc-map.json"), "utf8"));
+const tcBroadcast = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "tc-broadcast.json"), "utf8"));
+
+// ---------- Задача C: классификация контроля времени (C1) ----------
+// Порядок строго по SPEC: 1) raw TC из tc-broadcast.json (seconds = base*60 + 40*inc)
+// 2) e = «Chess.com online (bullet|blitz|rapid)» — категория напрямую
+// 3) tc-map.exact по e 4) tc-map.patterns по s и e в порядке файла
+// 5) tc-map.patternsAfter (simul/correspondence → unknown) 6) default.
+const tcThresholds = tcMap.thresholds;
+const tcPatterns = tcMap.patterns.map(([p, cat]) => [new RegExp(p, "i"), cat]);
+const tcPatternsAfter = tcMap.patternsAfter.map(([p, cat]) => [new RegExp(p, "i"), cat]);
+const tcExact = tcMap.exact || {};
+
+function categoryBySeconds(sec) {
+  if (sec < tcThresholds.bulletMax) return "bullet";
+  if (sec < tcThresholds.blitzMax) return "blitz";
+  if (sec < tcThresholds.rapidMax) return "rapid";
+  return "classical";
+}
+
+function classifyTc(row) {
+  // 1. реальный TimeControl из lichess dumps (backfill-tc.mjs)
+  const raw = tcBroadcast[row.id];
+  if (raw) {
+    const m = /^(\d+)\+(\d+)$/.exec(raw);
+    if (m) return categoryBySeconds(Number(m[1]) * 60 + 40 * Number(m[2]));
+  }
+  const e = row.e || "";
+  const s = row.s || "";
+  // 2. chess.com-категория — 1 в 1
+  const cs = /^Chess\.com online \((bullet|blitz|rapid)\)$/.exec(e);
+  if (cs) return cs[1];
+  // 3. exact-оверрайды по событию
+  if (Object.prototype.hasOwnProperty.call(tcExact, e)) return tcExact[e];
+  // 4. patterns: по s (площадка/URL: «Internet», lichess/chess.com-ссылки) и по e
+  for (const [re, cat] of tcPatterns) {
+    if (s && re.test(s)) return cat;
+    if (e && re.test(e)) return cat;
+  }
+  // 5. simul / correspondence → unknown
+  for (const [re, cat] of tcPatternsAfter) {
+    if (e && re.test(e)) return cat;
+  }
+  // 6. остальные — отобранные OTB-события pgnmentor
+  return tcMap.default;
+}
 
 // ---------- 1. Вход ----------
 const rows = fs.readFileSync(path.join(SRC, "index.jsonl"), "utf8")
@@ -154,6 +200,7 @@ const seen = new Map(); // key -> kept id
 const groupOf = new Map(); // kept id -> [ids]
 const rowById = new Map(rows.map((r) => [r.id, r]));
 for (const r of rows) {
+  r.tc = classifyTc(r); // задача C: поле tc (дедуп-ключ ниже tc не включает)
   const nmv = normMovetext(bodyOf(r));
   r.plies = countPlies(nmv);
   const key = `${canon.get(r.w)}|${canon.get(r.b)}|${r.d}|${crypto.createHash("sha256").update(nmv).digest("hex")}`;
@@ -229,7 +276,7 @@ const metaOut = [];
 for (const a of anchorOrder) {
   for (const r of rows) {
     if (!keptIds.has(r.id) || r.id.split("-")[0] !== a) continue;
-    metaOut.push({ i: r.id, w: canon.get(r.w), b: canon.get(r.b), r: r.r, d: r.d, e: r.e, eco: r.eco, p: r.plies });
+    metaOut.push({ i: r.id, w: canon.get(r.w), b: canon.get(r.b), r: r.r, d: r.d, e: r.e, eco: r.eco, p: r.plies, tc: r.tc });
   }
 }
 

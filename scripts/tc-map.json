@@ -1,5 +1,5 @@
 {
-  "_comment": "Задача C: карта классификации контроля времени. Порядок: 1) реальный TimeControl из tc-broadcast.json (broadcast-строки), 2) chess.com-категория из e, 3) patterns по s (URL) для broadcast/URL-строк, 4) patterns по e, 5) default. seconds = base*60 + 40*inc; <=180 bullet, <=550 blitz, <=3600 rapid, иначе classical.",
+  "_comment": "Задача C: карта классификации контроля времени. Порядок: 1) реальный TimeControl из tc-broadcast.json (broadcast-строки), 2) chess.com-категория из e, 3) patterns по s (URL) для broadcast/URL-строк, 4) patterns по e, 5) default. seconds = base*60 + 40*inc; <180 bullet, <550 blitz, <3600 rapid, иначе classical. <180 bullet, <550 blitz, <3600 rapid, иначе classical.",
   "thresholds": {
     "bulletMax": 180,
     "blitzMax": 550,

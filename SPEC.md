@@ -516,8 +516,8 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
      приоритет как в файле.
   5. patternsAfter (simul/correspondence → unknown).
   6. default: classical (pgnmentor-коллекции — отобранные OTB-события).
-- Пороги (tc-map.thresholds): seconds ≤ 180 → bullet; ≤ 550 → blitz;
-  ≤ 3600 → rapid; иначе classical. Примеры: 1+1=100 bullet, 3+0=180 blitz,
+- Пороги (tc-map.thresholds): seconds < 180 → bullet; < 550 → blitz;
+  < 3600 → rapid; иначе classical. Примеры: 1+1=100 bullet, 2+1=160 bullet, 3+0=180 blitz,
   5+1=340 blitz, 10+0=600 rapid, 15+10=1300 rapid, 45+30=3900 classical.
 - Обоснования (проверено): Speed Chess Championship = 90 мин 5+1 + 60 мин 3+1
   + 30 мин 1+1 → большинство блиц («chess.com Speed» → blitz; «1m+1spm 2017»

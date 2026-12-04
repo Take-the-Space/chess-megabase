@@ -18,7 +18,7 @@ import {
 
 import { isNormal, makeSquare, type Color, type Position } from "chessops";
 import { Chess } from "chessops/chess";
-import { makeFen } from "chessops/fen";
+import { makeFen, parseFen } from "chessops/fen";
 import { parsePgn, startingPosition } from "chessops/pgn";
 import { parseSan } from "chessops/san";
 import { makeUci } from "chessops/util";
@@ -28,10 +28,11 @@ import type { Key } from "@chess-starter/chess";
 
 import { fetchGameBody, filterGames, formatMeta, loadMeta } from "../data/library.ts";
 import type { GameFilters, MetaRow, ResultFilter, TcFilter } from "../data/library.ts";
-import { TREE_PLY_LIMIT, findPosition } from "../data/tree.ts";
+import { TREE_PLY_LIMIT, findFenPath, findPosition, validateFen } from "../data/tree.ts";
 import type { TreeNode } from "../data/tree.ts";
 import { FilterBar, type FilterField } from "./FilterBar.tsx";
 import { PlayerLink } from "./PlayerLink.tsx";
+import { PositionEditor } from "./PositionEditor.tsx";
 import { PlayerProfile } from "./PlayerProfile.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
@@ -158,6 +159,7 @@ type PosState =
   | { kind: "nonstandard" }
   | { kind: "deep" }
   | { kind: "empty" }
+  | { kind: "absent" }
   | { kind: "error" }
   | { kind: "found"; total: number; ply: number; rows: MetaRow[] };
 
@@ -253,14 +255,35 @@ const TABS: { key: TabKey; label: string }[] = [
 /**
  * Таб из ссылки: ?tab=positions / ?tab=players, «Партии» — без параметра.
  * Старые ссылки с ?player= (профиль) или ?game= (партия) открываются на
- * «Партиях»; неизвестный tab — тоже «Партии».
+ * «Партиях»; неизвестный tab — тоже «Партии». Ссылка с позицией (?fen=)
+ * открывает «Позиции».
  */
 function tabFromUrl(): TabKey {
   if (typeof window === "undefined") return "games";
   const params = new URLSearchParams(window.location.search);
   if (params.get("player") || params.get("game")) return "games";
   const raw = (params.get("tab") ?? "").trim().toLowerCase();
-  return raw === "positions" || raw === "players" ? raw : "games";
+  if (raw === "positions" || raw === "players") return raw;
+  if ((params.get("fen") ?? "").trim()) return "positions";
+  return "games";
+}
+
+/** FEN из ссылки (?fen=): пробелы по краям обрезаются, внутри — как есть. */
+function fenFromUrl(): string {
+  if (typeof window === "undefined") return "";
+  return (new URLSearchParams(window.location.search).get("fen") ?? "").trim();
+}
+
+/**
+ * FEN, который можно нарисовать на доске: разбор без проверки легальности —
+ * редактор показывает и недоделанную позицию, а поиск по ней блокирует
+ * отдельная проверка validateFen.
+ */
+function displayFen(raw: string): string | undefined {
+  const fen = raw.trim();
+  if (!fen) return undefined;
+  const parsed = parseFen(fen);
+  return parsed.isOk ? makeFen(parsed.value) : undefined;
 }
 
 /** Смена таба — только адресная строка, без записи в историю. */
@@ -274,6 +297,7 @@ function syncTabUrl(key: TabKey) {
 
 export function LibraryApp() {
   const initial = urlFilters();
+  const initialFen = fenFromUrl();
 
   const [meta, setMeta] = createSignal<MetaRow[]>([]);
   const [bootNote, setBootNote] = createSignal("Загрузка…");
@@ -351,6 +375,14 @@ export function LibraryApp() {
   const [speed, setSpeed] = createSignal(1);
   const [musicOn, setMusicOn] = createSignal(false);
 
+  /** Поле FEN: сырой ввод и позиция, которую показывает доска (пусто — партия). */
+  const [fenText, setFenText] = createSignal(initialFen);
+  const [boardFen, setBoardFen] = createSignal<string | undefined>(displayFen(initialFen));
+  /** Откуда позиция панели: за курсором партии или за полем FEN. */
+  const [posSource, setPosSource] = createSignal<"cursor" | "fen">(
+    displayFen(initialFen) ? "fen" : "cursor",
+  );
+
   /** Панель поиска по позиции: открыта/закрыта (sessionStorage, дефолт — нет). */
   const [posPanel, setPosPanel] = createSignal(readPosPanel());
   const [posState, setPosState] = createSignal<PosState>({ kind: "idle" });
@@ -362,6 +394,8 @@ export function LibraryApp() {
   const [posNonce, setPosNonce] = createSignal(0);
   /** Поколение запроса: ответ устаревшего пути не перетирает свежий. */
   let posGen = 0;
+  /** Панель выдачи: к ней прокручиваем после явного поиска по FEN. */
+  let posPanelEl: HTMLDivElement | undefined;
 
   const lofi = new LofiEngine();
 
@@ -377,6 +411,10 @@ export function LibraryApp() {
 
   /** Клик по партии: открыть и встать на позицию совпадения (ply полуходов). */
   const pickGame = async (row: MetaRow, ply = 0) => {
+    // Партия вытесняет позицию из FEN: доска снова следует за курсором.
+    setFenText("");
+    setBoardFen(undefined);
+    setPosSource("cursor");
     setPlaying(false);
     setCursor(0);
     setCurrent(row);
@@ -398,6 +436,9 @@ export function LibraryApp() {
    * дубликаты): тело берём с бокса по алиасу, метаданные — из заголовков PGN.
    */
   const pickAliasGame = async (id: string) => {
+    setFenText("");
+    setBoardFen(undefined);
+    setPosSource("cursor");
     setPlaying(false);
     setCursor(0);
     setCurrent(undefined);
@@ -577,12 +618,162 @@ export function LibraryApp() {
     return path;
   });
 
+  /** Поле FEN: пусто / канонический FEN / ошибка, которую видно под полем. */
+  const fenField = createMemo(() => {
+    const raw = fenText().trim();
+    if (!raw) return { kind: "empty" } as const;
+    const check = validateFen(raw);
+    return check.ok
+      ? ({ kind: "ok", fen: check.fen } as const)
+      : ({ kind: "error", error: check.error } as const);
+  });
+
+  /** Текст ошибки FEN (пустая строка — ошибки нет): для честной подписи под полем. */
+  const fenError = createMemo(() => {
+    const field = fenField();
+    return field.kind === "error" ? field.error : "";
+  });
+
+  /** Кадр позиции из FEN: рисуем то, что разбирается, легальность — отдельно. */
+  const fenFrame = createMemo(() => {
+    const fen = boardFen();
+    if (!fen) return undefined;
+    const parsedFen = parseFen(fen);
+    if (!parsedFen.isOk) return undefined;
+    const setup = parsedFen.value;
+    const legal = Chess.fromSetup(setup);
+    return {
+      fen,
+      turn: setup.turn,
+      check: legal.isOk ? legal.value.isCheck() : false,
+      san: "",
+      uci: "",
+      lastMove: undefined,
+    } satisfies Frame;
+  });
+
+  /** Кадр доски: позиция из FEN, иначе кадр партии под курсором. */
+  const displayFrame = createMemo(() => fenFrame() ?? frame());
+  const fenMode = () => Boolean(boardFen());
+
+  /** Правка поля FEN: при ошибке доска не меняется, подпись — под полем. */
+  const onFenInput = (value: string) => {
+    setFenText(value);
+    const check = validateFen(value);
+    if (check.ok) {
+      setBoardFen(check.fen);
+      setPosSource("fen");
+      return;
+    }
+    if (!value.trim()) {
+      setBoardFen(undefined);
+      setPosSource("cursor");
+    }
+  };
+
+  /** Правка в редакторе: FEN собран, доска показывает позицию сразу. */
+  const onEditorFen = (fen: string) => {
+    setFenText(fen);
+    setBoardFen(displayFen(fen));
+    setPosSource("fen");
+  };
+
+  /** Вернуться от позиции к партии: поле очищается, доска — за курсором. */
+  const clearFen = () => {
+    setFenText("");
+    setBoardFen(undefined);
+    setPosSource("cursor");
+  };
+
+  /** Открыть панель поиска по позиции (состояние — в sessionStorage). */
+  const openPosPanel = () => {
+    setPosPanel(true);
+    try {
+      window.sessionStorage.setItem(POS_PANEL_KEY, "1");
+    } catch {
+      /* нет sessionStorage — состояние живёт до перезагрузки */
+    }
+  };
+
+  /**
+   * Поиск введённого FEN по дебютному дереву. Найденный путь отдаётся тому же
+   * состоянию панели, что и поиск по курсору (D3): выдача тем же рендером.
+   */
+  const searchFen = async () => {
+    const field = fenField();
+    if (field.kind !== "ok") return;
+    openPosPanel();
+    setPosSource("fen");
+    setPosShown(POS_FIRST);
+    const gen = ++posGen;
+    setPosLoading(true);
+    try {
+      const match = await findFenPath(field.fen);
+      if (gen !== posGen) return;
+      if (!match) {
+        setPosState({ kind: "absent" });
+        return;
+      }
+      if (match.node.n === 0) {
+        setPosState({ kind: "empty" });
+        return;
+      }
+      const rows = meta();
+      const games = match.node.ids
+        .map((index) => rows[index])
+        .filter((row): row is MetaRow => Boolean(row));
+      setPosState({
+        kind: "found",
+        total: match.node.n,
+        ply: match.path.length,
+        rows: games,
+      });
+      posPanelEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch {
+      if (gen !== posGen) return;
+      setPosState({ kind: "error" });
+    } finally {
+      if (gen === posGen) setPosLoading(false);
+    }
+  };
+
+  /** Повтор после ошибки: FEN ищется заново, курсор — ещё один прогон эффекта. */
+  const retryPos = () => {
+    if (posSource() === "fen") void searchFen();
+    else setPosNonce((value) => value + 1);
+  };
+
+  // Позиция из FEN — не партия: просмотр партии сбрасывается, курсор в ноль.
+  createEffect(() => {
+    if (!boardFen()) return;
+    setPlaying(false);
+    setCursor(0);
+    setCurrent(undefined);
+    setPgn(undefined);
+    setLoadNote("");
+  });
+
+  // FEN — в ссылку (?fen=): перезагрузка вернёт ту же позицию.
+  createEffect(() => {
+    if (typeof window === "undefined") return;
+    const fen = boardFen() ?? "";
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get("fen") ?? "") === fen) return;
+    if (fen) url.searchParams.set("fen", fen);
+    else url.searchParams.delete("fen");
+    // URLSearchParams пишет пробел как «+», в ссылке — %20 как в encodeURIComponent.
+    const next = `${url.pathname}${url.search}${url.hash}`.replace(/\+/g, "%20");
+    window.history.replaceState(null, "", next);
+  });
+
   /**
    * Выдача панели следует за позицией: дебаунс 250 мс, ответы устаревших
    * запросов отбрасываются по поколению. Дерево и чанки грузятся лениво.
    */
   createEffect(() => {
     if (!posPanel()) return;
+    // Позиция из FEN живёт своей выдачей: курсор партии её не перетирает.
+    if (posSource() === "fen") return;
     const rows = meta();
     const path = uciPath();
     const standard = parsed().standard;
@@ -683,12 +874,17 @@ export function LibraryApp() {
       if (event.target instanceof HTMLElement && event.target.getAttribute("role") === "tab") {
         return;
       }
+      if (event.key.toLowerCase() === "m") {
+        toggleMusic();
+        return;
+      }
+      // Позиция из FEN не ходит: стрелки и пробел молчат.
+      if (fenMode()) return;
       if (event.key === "ArrowLeft") { setPlaying(false); step(-1); }
       else if (event.key === "ArrowRight") { setPlaying(false); step(1); }
       else if (event.key === "Home") { setPlaying(false); go(0); }
       else if (event.key === "End") { setPlaying(false); go(frames().length - 1); }
       else if (event.key === " ") { event.preventDefault(); setPlaying((v) => !v); }
-      else if (event.key.toLowerCase() === "m") toggleMusic();
     };
     window.addEventListener("keydown", onKey);
     onCleanup(() => window.removeEventListener("keydown", onKey));
@@ -728,12 +924,12 @@ export function LibraryApp() {
         <div class="mx-auto w-full max-w-[560px]">
           <div class="board-frame">
             <ChessBoard
-              fen={frame().fen}
+              fen={displayFrame().fen}
               orientation={orientation()}
-              turnColor={frame().turn}
+              turnColor={displayFrame().turn}
               dests={new Map()}
-              lastMove={frame().lastMove}
-              check={frame().check}
+              lastMove={displayFrame().lastMove}
+              check={displayFrame().check}
               interactive={false}
               onMove={() => {}}
             />
@@ -741,19 +937,44 @@ export function LibraryApp() {
 
           {/* avoid-ai-design-ignore: I2 — геометрические глифы управления доской, существующий выбор кита */}
           <div class="mt-3 flex flex-wrap items-center gap-2">
-            <button class="btn" title="В начало (Home)" onClick={() => { setPlaying(false); go(0); }}>
+            <button
+              class="btn"
+              title="В начало (Home)"
+              disabled={fenMode()}
+              onClick={() => { setPlaying(false); go(0); }}
+            >
               ⏮ {/* avoid-ai-design-ignore: I2 */}
             </button>
-            <button class="btn" title="Назад (←)" onClick={() => { setPlaying(false); step(-1); }}>
+            <button
+              class="btn"
+              title="Назад (←)"
+              disabled={fenMode()}
+              onClick={() => { setPlaying(false); step(-1); }}
+            >
               ◀ {/* avoid-ai-design-ignore: I2 */}
             </button>
-            <button class="btn-primary" title="Автоплей (пробел)" onClick={() => setPlaying((v) => !v)}>
+            <button
+              class="btn-primary"
+              title="Автоплей (пробел)"
+              disabled={fenMode()}
+              onClick={() => setPlaying((v) => !v)}
+            >
               {playing() ? "⏸ Пауза" : "▶ Автоплей"} {/* avoid-ai-design-ignore: I2 */}
             </button>
-            <button class="btn" title="Вперёд (→)" onClick={() => { setPlaying(false); step(1); }}>
+            <button
+              class="btn"
+              title="Вперёд (→)"
+              disabled={fenMode()}
+              onClick={() => { setPlaying(false); step(1); }}
+            >
               ▶ {/* avoid-ai-design-ignore: I2 */}
             </button>
-            <button class="btn" title="В конец (End)" onClick={() => { setPlaying(false); go(frames().length - 1); }}>
+            <button
+              class="btn"
+              title="В конец (End)"
+              disabled={fenMode()}
+              onClick={() => { setPlaying(false); go(frames().length - 1); }}
+            >
               ⏭ {/* avoid-ai-design-ignore: I2 */}
             </button>
             <select
@@ -776,7 +997,9 @@ export function LibraryApp() {
 
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
             <span class="label">
-              Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {Math.max(0, frames().length - 1)}
+              {fenMode()
+                ? "Позиция из FEN"
+                : `Ход ${cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из ${Math.max(0, frames().length - 1)}`}
             </span>
             <div class="flex flex-wrap items-center gap-2">
               <button
@@ -800,7 +1023,12 @@ export function LibraryApp() {
 
           {/* Панель поиска по позиции: в потоке под доской, следует за курсором. */}
           <Show when={posPanel()}>
-            <div class="panel pos-panel mt-4 p-3">
+            <div
+              class="panel pos-panel mt-4 p-3"
+              ref={(el) => {
+                posPanelEl = el;
+              }}
+            >
               <div class="pos-head">
                 <span class="section-title">Поиск по позиции</span>
                 <button
@@ -831,13 +1059,19 @@ export function LibraryApp() {
                 <Match when={posState().kind === "empty"}>
                   <p class="pos-note">Редкая позиция — в базе не встречалась.</p>
                 </Match>
+                <Match when={posState().kind === "absent"}>
+                  <p class="pos-note">
+                    В дебютном дереве такой позиции нет: поиск идёт до 12 полуходов от
+                    стандартного старта.
+                  </p>
+                </Match>
                 <Match when={posState().kind === "error"}>
                   <div class="pos-note">
                     Дерево позиций не загрузилось.{" "}
                     <button
                       type="button"
                       class="btn-ghost min-h-10"
-                      onClick={() => setPosNonce((value) => value + 1)}
+                      onClick={retryPos}
                     >
                       Повторить
                     </button>
@@ -904,7 +1138,13 @@ export function LibraryApp() {
           <div class="panel mt-4 p-4">
             <Show
               when={current()}
-              fallback={<p class="label">Партия не выбрана — откройте её из списка ниже или из поиска по позиции.</p>}
+              fallback={
+                <p class="label">
+                  {fenMode()
+                    ? "Позиция из FEN — партия не открыта. Нажмите на строку в выдаче, чтобы вернуться к партиям."
+                    : "Партия не выбрана — откройте её из списка ниже или из поиска по позиции."}
+                </p>
+              }
             >
               {(c) => (
                 <>
@@ -1083,12 +1323,62 @@ export function LibraryApp() {
         hidden={tab() !== "positions"}
       >
         <Show when={mountedPanels().positions}>
-          <div class="panel lib-placeholder">
+          <div class="panel pos-tab p-3">
             <h2 class="section-title">Позиции</h2>
-            <p class="lib-placeholder-text">
-              Поиск партий по позиции: FEN, редактор доски и путь по дебютному дереву — следующий
-              шаг (E2). Пока текущую позицию ищет кнопка «Поиск по позиции» под доской.
+
+            <div class="pos-fen">
+              <label class="pos-fen-label" for="pos-fen-input">
+                FEN позиции
+              </label>
+              <input
+                id="pos-fen-input"
+                class="pos-fen-input"
+                classList={{ "pos-fen-input--error": fenField().kind === "error" }}
+                type="text"
+                inputmode="text"
+                spellcheck={false}
+                autocomplete="off"
+                autocapitalize="off"
+                placeholder="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                value={fenText()}
+                onInput={(event) => onFenInput(event.currentTarget.value)}
+              />
+              <Show when={fenError()}>
+                {(message) => (
+                  <p class="pos-fen-error" role="alert">
+                    Не получилось: {message()}.
+                  </p>
+                )}
+              </Show>
+            </div>
+
+            <div class="pos-fen-actions">
+              <button
+                type="button"
+                class="btn-primary min-h-10"
+                disabled={!booted() || fenField().kind !== "ok"}
+                title={
+                  fenField().kind === "ok"
+                    ? "Найти партии с этой позицией"
+                    : "Сначала введите или соберите корректную позицию"
+                }
+                onClick={() => void searchFen()}
+              >
+                Найти партии
+              </button>
+              <Show when={boardFen()}>
+                <button type="button" class="btn min-h-10" onClick={clearFen}>
+                  Вернуться к партии
+                </button>
+              </Show>
+            </div>
+
+            <p class="pos-hint">
+              Вставьте FEN или соберите позицию на сетке. Поиск идёт по дебютному дереву — до 12
+              полуходов от стандартного старта.
             </p>
+
+            <PositionEditor fen={fenText()} onChange={onEditorFen} />
           </div>
         </Show>
       </section>

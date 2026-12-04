@@ -874,3 +874,277 @@
   font-size: 14px;
   line-height: 1.5;
 }
+
+/* ------------------------------------------------------------------ */
+/* E-UX (E2): таб «Позиции» — поле FEN, редактор позиции.              */
+/* Только токены кита: panel/panel-2/line/signal/muted/faint, radius    */
+/* 4px, моноширинные координаты; без градиентов и теней. Клетки сетки   */
+/* нейтральные: светлые — чтобы чёрные фигуры читались, тёмные — чтобы  */
+/* белые.                                                              */
+/* ------------------------------------------------------------------ */
+
+.pos-tab {
+  display: grid;
+  gap: 12px;
+}
+
+.pos-fen {
+  display: grid;
+  gap: 6px;
+}
+
+.pos-fen-label {
+  font-size: 12px;
+  color: var(--kit-muted);
+}
+
+.pos-fen-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--kit-line);
+  border-radius: var(--kit-radius);
+  background: var(--kit-ink);
+  color: var(--kit-text);
+  font-family: var(--kit-font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+  transition:
+    border-color var(--kit-motion),
+    background-color var(--kit-motion);
+}
+
+.pos-fen-input::placeholder {
+  color: var(--kit-faint);
+}
+
+.pos-fen-input:hover {
+  border-color: var(--kit-line-strong);
+}
+
+.pos-fen-input:focus-visible {
+  outline: none;
+  border-color: var(--kit-signal);
+}
+
+.pos-fen-input--error {
+  border-color: var(--kit-danger);
+}
+
+.pos-fen-input--error:focus-visible {
+  border-color: var(--kit-danger);
+}
+
+.pos-fen-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--kit-danger);
+}
+
+.pos-fen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-hint {
+  max-width: 60ch;
+  margin: 0;
+  color: var(--kit-faint);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Редактор: палитра сверху, сетка по центру, инструменты под ней. */
+.pos-editor {
+  display: grid;
+  gap: 12px;
+}
+
+.pos-editor-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pos-editor-side {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--kit-line);
+  border-radius: var(--kit-radius);
+  background: var(--kit-panel-2);
+}
+
+.pos-editor-side-label {
+  margin-right: 4px;
+  color: var(--kit-muted);
+  font-size: 11px;
+}
+
+.pos-editor-piece {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: var(--kit-muted);
+  cursor: pointer;
+  transition:
+    border-color var(--kit-motion),
+    background-color var(--kit-motion),
+    color var(--kit-motion);
+}
+
+.pos-editor-piece img {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
+.pos-editor-piece:hover {
+  border-color: var(--kit-line);
+  background: var(--kit-panel);
+}
+
+.pos-editor-piece:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+.pos-editor-piece--active {
+  border-color: var(--kit-signal);
+  background: var(--kit-panel);
+}
+
+.pos-editor-eraser {
+  border-color: var(--kit-line);
+  background: var(--kit-panel-2);
+}
+
+.pos-editor-eraser svg {
+  width: 22px;
+  height: 22px;
+}
+
+.pos-editor-eraser.pos-editor-piece--active {
+  color: var(--kit-signal);
+}
+
+.pos-editor-board {
+  display: flex;
+  justify-content: center;
+}
+
+.pos-grid {
+  width: 100%;
+  max-width: 400px;
+  overflow: hidden;
+  border: 1px solid var(--kit-line);
+  border-radius: var(--kit-radius);
+  background: var(--kit-panel-2);
+}
+
+.pos-grid-row {
+  display: grid;
+  grid-template-columns: 1.5rem repeat(8, minmax(0, 1fr));
+}
+
+.pos-grid-coord {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  background: var(--kit-panel-2);
+  color: var(--kit-faint);
+  font-family: var(--kit-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.pos-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+
+.pos-cell--light {
+  background: #93a2ad;
+}
+
+.pos-cell--dark {
+  background: #46545f;
+}
+
+.pos-cell:hover {
+  box-shadow: inset 0 0 0 2px var(--kit-signal);
+}
+
+.pos-cell:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
+}
+
+.pos-cell-img {
+  display: block;
+  width: 86%;
+  height: 86%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pos-editor-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-editor-turn,
+.pos-editor-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pos-editor-tool {
+  min-height: 40px;
+}
+
+.pos-editor-tool[aria-pressed="true"] {
+  border-color: var(--kit-signal);
+  color: var(--kit-signal);
+}
+
+.pos-editor-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--kit-danger);
+  border-radius: var(--kit-radius);
+  background: color-mix(in oklab, var(--kit-danger) 12%, transparent);
+  color: var(--kit-text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+@media (min-width: 640px) {
+  .pos-grid-row {
+    grid-template-columns: 1.75rem repeat(8, minmax(0, 1fr));
+  }
+}

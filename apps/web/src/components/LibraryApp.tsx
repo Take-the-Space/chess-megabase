@@ -34,6 +34,7 @@ import { FilterBar, type FilterField } from "./FilterBar.tsx";
 import { PlayerLink } from "./PlayerLink.tsx";
 import { PositionEditor } from "./PositionEditor.tsx";
 import { PlayerProfile } from "./PlayerProfile.tsx";
+import { PlayersTab } from "./PlayersTab.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
 interface Frame {
@@ -1383,7 +1384,7 @@ export function LibraryApp() {
         </Show>
       </section>
 
-      {/* Таб «Игроки» (E3): каркас панели ленивый, контент — следующий шаг. */}
+      {/* Таб «Игроки» (E3): поиск с подсказками + топ базы по партиям. */}
       <section
         class="lib-tabpanel mx-auto w-full max-w-[760px]"
         role="tabpanel"
@@ -1392,13 +1393,7 @@ export function LibraryApp() {
         hidden={tab() !== "players"}
       >
         <Show when={mountedPanels().players}>
-          <div class="panel lib-placeholder">
-            <h2 class="section-title">Игроки</h2>
-            <p class="lib-placeholder-text">
-              Профили игроков: сводка, соперники и дебюты — следующий шаг (E3). Пока профиль
-              открывается кликом по имени или иконке рядом с ним.
-            </p>
-          </div>
+          <PlayersTab rows={meta()} onOpen={openProfile} />
         </Show>
       </section>
     </div>

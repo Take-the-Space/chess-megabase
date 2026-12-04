@@ -138,7 +138,7 @@ function matchRange(name: string, typed: string): [number, number] | null {
 
 const SUGGEST_DELAY = 150;
 
-interface PlayerFieldProps {
+export interface PlayerFieldProps {
   id: string;
   label: string;
   placeholder: string;
@@ -148,9 +148,11 @@ interface PlayerFieldProps {
   onText: (value: string) => void;
   onPick: (value: string) => void;
   onClear: () => void;
+  /** Enter без открытого списка подсказок (в FilterBar не задан). */
+  onSubmit?: (value: string) => void;
 }
 
-function PlayerField(props: PlayerFieldProps) {
+export function PlayerField(props: PlayerFieldProps) {
   let wrapRef: HTMLDivElement | undefined;
   let inputRef: HTMLInputElement | undefined;
 
@@ -291,10 +293,14 @@ function PlayerField(props: PlayerFieldProps) {
               }
               return;
             }
-            if (event.key === "Enter" && open() && options().length) {
-              event.preventDefault();
-              event.stopPropagation();
-              pick(active() >= 0 ? active() : 0);
+            if (event.key === "Enter") {
+              if (open() && options().length) {
+                event.preventDefault();
+                event.stopPropagation();
+                pick(active() >= 0 ? active() : 0);
+              } else {
+                props.onSubmit?.(props.value);
+              }
             }
           }}
         />

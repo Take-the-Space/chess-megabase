@@ -1241,3 +1241,26 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ------------------------------------------------------------------ */
+/* M2 (2026-12-04): сегмент темпа музыки рядом с кнопкой «♫ Музыка».   */
+/* Компактные кнопки кита (panel-2/line/signal), группировка рамкой,   */
+/* чтобы не читаться как отдельный тулбар. Radius 4px.                 */
+/* ------------------------------------------------------------------ */
+
+.tempo-segment {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--kit-line);
+  border-radius: var(--kit-radius);
+  background: var(--kit-panel-2);
+}
+
+.tempo-segment .btn {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 1.2;
+}

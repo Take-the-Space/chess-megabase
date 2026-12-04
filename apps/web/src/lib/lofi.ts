@@ -28,6 +28,16 @@ function makeNoiseBuffer(ctx: AudioContext): AudioBuffer {
   return buffer;
 }
 
+/** Диагностическое состояние движка (SPEC M1): read-only снимок для E2E. */
+export interface LofiDebug {
+  playing: boolean;
+  gain: number;
+  barLen: number;
+}
+
+/** Базовая длина такта при rate = 1 (секунды). */
+const BASE_BAR = 5.2;
+
 export class LofiEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -36,10 +46,29 @@ export class LofiEngine {
   private nextBarTime = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private playing = false;
+  /** Темп музыки: barLen = BASE_BAR / rate (1 — «Спокойно»). */
+  private rate = 1;
 
   /** Флаг для UI: играет ли сейчас музыка. */
   get isPlaying(): boolean {
     return this.playing;
+  }
+
+  /** Снимок состояния для диагностики и E2E (работает и без аудиоконтекста). */
+  debug(): LofiDebug {
+    return {
+      playing: this.playing,
+      gain: this.master ? this.master.gain.value : 0,
+      barLen: BASE_BAR / this.rate,
+    };
+  }
+
+  /**
+   * Темп музыки: 0.75 — «Медленно», 1 — «Спокойно», 1.4 — «Бодро».
+   * Уже запланированные такты доигрывают в старом темпе.
+   */
+  setTempo(rate: number): void {
+    if (Number.isFinite(rate) && rate > 0) this.rate = rate;
   }
 
   async start(): Promise<void> {
@@ -50,6 +79,14 @@ export class LofiEngine {
     if (!ctx) return;
     if (ctx.state === "suspended") await ctx.resume();
     this.playing = true;
+    // После stop() гейн запланирован в 0 — без этого музыка играет в тишину.
+    if (this.master) {
+      const now = ctx.currentTime;
+      const gain = this.master.gain;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(0.5, now + 0.8);
+    }
     this.nextBarTime = ctx.currentTime + 0.1;
     this.scheduleLoop();
   }
@@ -149,7 +186,7 @@ export class LofiEngine {
     const tick = () => {
       const ctx = this.ctx;
       if (!ctx || !this.playing) return;
-      const barLen = 5.2;
+      const barLen = BASE_BAR / this.rate;
       while (this.nextBarTime < ctx.currentTime + 1.0) {
         this.scheduleBar(this.nextBarTime, PROGRESSION[this.bar % PROGRESSION.length], barLen);
         this.bar++;

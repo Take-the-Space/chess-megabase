@@ -35,7 +35,14 @@ import { PlayerLink } from "./PlayerLink.tsx";
 import { PositionEditor } from "./PositionEditor.tsx";
 import { PlayerProfile } from "./PlayerProfile.tsx";
 import { PlayersTab } from "./PlayersTab.tsx";
-import { LofiEngine } from "../lib/lofi.ts";
+import { LofiEngine, type LofiDebug } from "../lib/lofi.ts";
+
+declare global {
+  interface Window {
+    /** Read-only снимок lofi-движка (SPEC M1): диагностика в проде и E2E. */
+    __LOFI_DEBUG__?: () => LofiDebug;
+  }
+}
 
 interface Frame {
   fen: string;
@@ -100,6 +107,13 @@ const SPEEDS: { label: string; ms: number }[] = [
   { label: "Медленно", ms: 3200 },
   { label: "Спокойно", ms: 1800 },
   { label: "Бодро", ms: 900 },
+];
+
+/** Темп генеративной музыки (не путать со скоростью автоплея партии). */
+const MUSIC_RATES: { label: string; rate: number }[] = [
+  { label: "Медленно", rate: 0.75 },
+  { label: "Спокойно", rate: 1 },
+  { label: "Бодро", rate: 1.4 },
 ];
 
 const RESULT_RU: Record<string, string> = {
@@ -375,6 +389,7 @@ export function LibraryApp() {
   const [playing, setPlaying] = createSignal(false);
   const [speed, setSpeed] = createSignal(1);
   const [musicOn, setMusicOn] = createSignal(false);
+  const [musicTempo, setMusicTempo] = createSignal(1);
 
   /** Поле FEN: сырой ввод и позиция, которую показывает доска (пусто — партия). */
   const [fenText, setFenText] = createSignal(initialFen);
@@ -860,7 +875,15 @@ export function LibraryApp() {
     }
   };
 
+  /** Темп музыки: применяется и до старта — движок запомнит rate. */
+  const changeTempo = (rate: number) => {
+    lofi.setTempo(rate);
+    setMusicTempo(rate);
+  };
+
   onMount(() => {
+    // Диагностический хук lofi-движка (SPEC M1): вешается один раз.
+    window.__LOFI_DEBUG__ = () => lofi.debug();
     const onKey = (event: KeyboardEvent) => {
       // Клавиши доски не должны срабатывать из полей фильтров (и из dropdown).
       if (
@@ -980,6 +1003,8 @@ export function LibraryApp() {
             </button>
             <select
               class="border border-line bg-panel-2 px-2 py-2 text-sm text-muted rounded-sm"
+              aria-label="Скорость автоплея (перелистывание ходов)"
+              title="Скорость автоплея (перелистывание ходов)"
               value={speed()}
               onChange={(e) => setSpeed(Number(e.currentTarget.value))}
             >
@@ -994,6 +1019,20 @@ export function LibraryApp() {
             >
               {musicOn() ? "♫ Музыка" : "♪ Тишина"} {/* avoid-ai-design-ignore: I2 */}
             </button>
+            <div class="tempo-segment" role="group" aria-label="Темп музыки">
+              {MUSIC_RATES.map((t) => (
+                <button
+                  type="button"
+                  class={`btn ${musicTempo() === t.rate ? "border-signal text-signal" : ""}`}
+                  aria-label={`Темп музыки: ${t.label}`}
+                  aria-pressed={musicTempo() === t.rate}
+                  title={`Темп музыки: ${t.label}`}
+                  onClick={() => changeTempo(t.rate)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2">

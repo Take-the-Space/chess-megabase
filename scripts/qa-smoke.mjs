@@ -264,5 +264,86 @@ if (tree) {
     e4c5nf3 ? `n=${e4c5nf3.n}` : "узел не найден");
 }
 
+/* ---------- E-UX: топ-игроки, FEN-валидатор, findFenPath (задача E-UX) ---------- */
+import { topPlayers } from "../apps/web/src/data/library.ts";
+import { validateFen, findFenPath } from "../apps/web/src/data/tree.ts";
+
+// findFenPath грузит дерево через относительный fetch (браузер). В Node
+// относительный URL не парсится — подменяем fetch для /data/* на чтение
+// public-артефактов с диска (то, что реально деплоится).
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = typeof input === "string" ? input : String(input?.url ?? "");
+  if (url.startsWith("/data/")) {
+    return readFile(path.join(root, "apps/web/public", url))
+      .then((body) => new Response(body))
+      .catch(() => new Response("not found", { status: 404 }));
+  }
+  return realFetch(input, init);
+};
+
+// Топ-игроки: независимый пересчёт (белые+чёрные), сортировка games desc / имя asc.
+{
+  const indep = new Map();
+  for (const r of rows) {
+    for (const [name, key] of [[r.w, "white"], [r.b, "black"]]) {
+      let e = indep.get(name);
+      if (!e) { e = { white: 0, black: 0 }; indep.set(name, e); }
+      e[key]++;
+    }
+  }
+  const sorted = [...indep.entries()]
+    .map(([name, c]) => ({ name, games: c.white + c.black }))
+    .sort((a, b) => b.games - a.games || a.name.localeCompare(b.name));
+  const top = topPlayers(rows, 50);
+  check("topPlayers: 50 строк", top.length === 50, `${top.length}`);
+  check("topPlayers: top-1 = Nakamura (якорь независимого пересчёта)",
+    top[0]?.name === sorted[0]?.name && top[0]?.games === sorted[0]?.games,
+    `${top[0]?.name} ${top[0]?.games} vs ${sorted[0]?.name} ${sorted[0]?.games}`);
+  check("topPlayers: совпадает с независимым пересчётом (все 50)",
+    top.every((p, i) => p.name === sorted[i]?.name && p.games === sorted[i]?.games));
+  check("topPlayers: повторный вызов (кеш агрегата) даёт тот же список",
+    JSON.stringify(topPlayers(rows, 50)) === JSON.stringify(top));
+  check("topPlayers: лимит respected", topPlayers(rows, 3).length === 3);
+}
+
+// FEN-валидатор: валидные, нелегальные, мусор.
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+check("validateFen: стартовая позиция ok", validateFen(START).ok === true);
+check("validateFen: после 1.e4 ok", validateFen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1").ok === true);
+check("validateFen: мусорная строка → ошибка", validateFen("мусор") .ok === false);
+check("validateFen: пустая строка → ошибка", validateFen("  ").ok === false, String(validateFen("  ").error));
+check("validateFen: два белых короля → ошибка",
+  validateFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKKBNR w KQkq - 0 1").ok === false,
+  String(validateFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKKBNR w KQkq - 0 1").error));
+check("validateFen: пешка на 8-й горизонтали → ошибка",
+  validateFen("rnbqkbnrPppppppp/8/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").ok === false);
+check("validateFen: не-та сторона под шахом → ошибка",
+  validateFen("4k3/8/8/8/8/8/8/3KR3 w - - 0 1").ok === false,
+  String(validateFen("4k3/8/8/8/8/8/8/3KR3 w - - 0 1").error));
+check("validateFen: канонический вывод (нормализуется makeFen)",
+  validateFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").fen === START);
+
+// findFenPath: старт → корень; 1.e4 → [e2e4]; недостижимая → null.
+{
+  const t0 = Date.now();
+  const startPath = await findFenPath(START);
+  check("findFenPath: стартовая → путь [] и корень = meta",
+    !!startPath && startPath.path.length === 0 && startPath.node.n === rows.length,
+    startPath ? `n=${startPath.node.n}` : "null");
+  const e4Path = await findFenPath("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+  check("findFenPath: после 1.e4 → путь [e2e4]",
+    !!e4Path && e4Path.path.join(" ") === "e2e4",
+    e4Path ? e4Path.path.join(" ") : "null");
+  const ninePly = await findFenPath("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 1");
+  check("findFenPath: 9 полуходов (1.e4 e5 2.Nf3 Nf6 3.Bc4...) находит путь ≤ 12",
+    !!ninePly && ninePly.path.length >= 6 && ninePly.path.length <= 12,
+    ninePly ? `${ninePly.path.join(" ")} n=${ninePly.node.n}` : "null");
+  const unreachable = await findFenPath("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNQ w KQkq - 0 1");
+  check("findFenPath: лишний ферзь (недостижимая) → null", unreachable === null);
+  check("findFenPath: невалидный FEN → исключение", await findFenPath("мусор").then(() => false, () => true));
+  check("findFenPath: время работы разумное (< 5 с на три поиска)", Date.now() - t0 < 5000, `${Date.now() - t0} мс`);
+}
+
 console.log(`\nИтого: ${pass} PASS, ${fail} FAIL`);
 process.exitCode = fail ? 1 : 0;

@@ -210,15 +210,24 @@ export interface FenPath {
 
 const ROLES = ["pawn", "knight", "bishop", "rook", "queen", "king"] as const;
 
-/** Материал цели должен быть «вложен» в текущий: фигуры не восстанавливаются. */
-function materialCovers(position: Position, target: Material): boolean {
+/**
+ * Материал цели должен быть «вложен» в текущий: фигуры не восстанавливаются.
+ * Лишние фигуры придётся съесть, а за полуход бывает не больше одного взятия:
+ * если не хватает полуходов, ветка отпадает (для почти пустых целей это
+ * отсекает дерево сразу, а не после полного перебора).
+ */
+function materialCovers(position: Position, target: Material, pliesLeft: number): boolean {
   const have = Material.fromBoard(position.board);
+  let capturesNeeded = 0;
   for (const color of ["white", "black"] as const) {
     for (const role of ROLES) {
-      if (have[color][role] < target[color][role]) return false;
+      const surplus = have[color][role] - target[color][role];
+      if (surplus < 0) return false;
+      // Короли не бьются — в счёт будущих взятий не идут.
+      if (role !== "king") capturesNeeded += surplus;
     }
   }
-  return true;
+  return capturesNeeded <= pliesLeft;
 }
 
 /** Совпадение позиции: расстановка, ход и права рокировки (ep не в счёт). */
@@ -251,6 +260,10 @@ export async function findFenPath(fen: string): Promise<FenPath | null> {
   const k = Math.max(0, root.k ?? 0);
   const targetMaterial = Material.fromBoard(target.board);
   const targetRights = target.castles.castlingRights;
+
+  // Всё, что нельзя догнать за лимит полуходов, отсекается ещё до загрузки дерева.
+  if (!materialCovers(Chess.default(), targetMaterial, TREE_PLY_LIMIT)) return null;
+
   let visited = 0;
 
   /** Дети узла: до глубины k — из tree.json, глубже — из чанка сегмента. */
@@ -278,7 +291,8 @@ export async function findFenPath(fen: string): Promise<FenPath | null> {
       next.play(move);
       // Право рокировки потеряно навсегда — цель с этим правом недостижима.
       if (!targetRights.subsetOf(next.castles.castlingRights)) continue;
-      if (!materialCovers(next, targetMaterial)) continue;
+      // Полуход уже сделан: остаётся TREE_PLY_LIMIT - (path.length + 1).
+      if (!materialCovers(next, targetMaterial, TREE_PLY_LIMIT - (path.length + 1))) continue;
       visited += 1;
       if (visited % 2000 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const found = await dfs(child, next, [...path, uci]);

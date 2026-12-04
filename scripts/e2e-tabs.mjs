@@ -278,7 +278,53 @@ await mob.waitForTimeout(300);
 check("360px: табы переключаются, доска жива", (await mob.locator(".board").count()) === 1);
 await mob.close();
 
-// ---------- 10) консоль ----------
+// ---------- 10) музыка: вкл → выкл → вкл (регресс M1) и темп (M2) ----------
+// Кнопка музыки живёт в панели под доской и доступна во всех табах.
+const musicBtn = page.locator("button[title='Генеративная lofi-музыка (M)']");
+await musicBtn.waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
+check("музыка: кнопка ♪ Тишина на месте", (await musicBtn.count()) === 1);
+const lofiDebug = () => page.evaluate(() => window.__LOFI_DEBUG__?.() ?? null);
+check("музыка: window.__LOFI_DEBUG__ — функция",
+  await page.evaluate(() => typeof window.__LOFI_DEBUG__ === "function"));
+let lofi = await lofiDebug();
+check("музыка: до включения playing=false", lofi?.playing === false, JSON.stringify(lofi));
+await musicBtn.click();
+await page.waitForTimeout(1500);
+lofi = await lofiDebug();
+check("музыка: включили → playing=true", lofi?.playing === true, JSON.stringify(lofi));
+check("музыка: включили → gain > 0.1 (звук не в тишину)",
+  (lofi?.gain ?? 0) > 0.1, `gain=${lofi?.gain?.toFixed(3)}`);
+await musicBtn.click();
+await page.waitForTimeout(400);
+lofi = await lofiDebug();
+check("музыка: выключили → playing=false", lofi?.playing === false, JSON.stringify(lofi));
+// Регресс бага 1: после stop() гейн остаётся ramp'ом на 0 — start() обязан вернуть.
+await musicBtn.click();
+await page.waitForTimeout(1500);
+lofi = await lofiDebug();
+check("музыка: включили снова → playing=true и gain > 0.1",
+  lofi?.playing === true && (lofi?.gain ?? 0) > 0.1, JSON.stringify(lofi));
+const tempo = (label) => page.getByRole("button", { name: `Темп музыки: ${label}` });
+await tempo("Бодро").click();
+await page.waitForTimeout(200);
+lofi = await lofiDebug();
+check("музыка: темп «Бодро» → barLen < 5.2", (lofi?.barLen ?? 99) < 5.2, `barLen=${lofi?.barLen?.toFixed(3)}`);
+check("музыка: aria-pressed только у «Бодро»",
+  (await tempo("Бодро").getAttribute("aria-pressed")) === "true" &&
+  (await tempo("Спокойно").getAttribute("aria-pressed")) === "false");
+await tempo("Медленно").click();
+await page.waitForTimeout(200);
+lofi = await lofiDebug();
+check("музыка: темп «Медленно» → barLen > 5.2", (lofi?.barLen ?? 0) > 5.2, `barLen=${lofi?.barLen?.toFixed(3)}`);
+await tempo("Спокойно").click();
+await page.waitForTimeout(200);
+lofi = await lofiDebug();
+check("музыка: темп «Спокойно» → barLen = 5.2",
+  Math.abs((lofi?.barLen ?? 0) - 5.2) < 0.01, `barLen=${lofi?.barLen?.toFixed(3)}`);
+await musicBtn.click(); // гасим звук перед финальной секцией
+await page.waitForTimeout(300);
+
+// ---------- 11) консоль ----------
 check("консоль: 0 ошибок", errors.length === 0, errors.slice(0, 3).join(" | "));
 
 console.log(results.join("\n"));

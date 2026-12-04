@@ -1148,3 +1148,96 @@
     grid-template-columns: 1.75rem repeat(8, minmax(0, 1fr));
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* E-UX (E3): таб «Игроки» — поиск с подсказками, топ базы.           */
+/* Только токены кита: panel/panel-2/line/signal/muted/faint, radius    */
+/* 4px, моноширинные цифры; без градиентов и теней.                    */
+/* ------------------------------------------------------------------ */
+
+.players-tab {
+  display: grid;
+  gap: 12px;
+}
+
+.players-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--kit-muted);
+}
+
+.players-top {
+  display: grid;
+  gap: 4px;
+}
+
+.players-top-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.players-top-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--kit-text);
+}
+
+.players-top-cap {
+  font-size: 12px;
+  color: var(--kit-faint);
+}
+
+.players-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--kit-line);
+}
+
+/* Строка топа: место, имя (PlayerLink), число партий. Высота ≥ 40px. */
+.players-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--kit-line);
+  font-size: 14px;
+}
+
+.players-rank {
+  color: var(--kit-faint);
+  font-family: var(--kit-font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.players-name {
+  display: flex;
+  min-width: 0;
+}
+
+/* Зона клика по имени — на всю высоту строки, не только по глифам. */
+.players-row .player-link {
+  width: 100%;
+  min-height: 40px;
+}
+
+.players-row .player-link-name {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.players-games {
+  color: var(--kit-muted);
+  font-family: var(--kit-font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}

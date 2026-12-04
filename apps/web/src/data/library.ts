@@ -399,6 +399,43 @@ export function suggestPlayers(rows: MetaRow[], typed: string, limit = 8): Playe
   return found.slice(0, limit).map(({ name, white, black }) => ({ name, white, black }));
 }
 
+/** Строка топа игроков: каноническое имя и число партий за каждый цвет. */
+export interface TopPlayer {
+  name: string;
+  /** всего партий (белые + чёрные) */
+  games: number;
+  white: number;
+  black: number;
+}
+
+/** Кеш топа: отсортированный список целиком, привязан к identity rows (как playerCache). */
+let topCache: {
+  rows: MetaRow[];
+  sorted: TopPlayer[];
+} | null = null;
+
+/**
+ * Топ игроков базы по числу партий (белые + чёрные). Считается по готовому
+ * playerIndex, сортировка: партии desc, затем имя asc. Полный отсортированный
+ * список кешируется на массив rows; каждый вызов отдаёт только срез limit.
+ */
+export function topPlayers(rows: MetaRow[], limit = 50): TopPlayer[] {
+  if (!topCache || topCache.rows !== rows) {
+    const sorted: TopPlayer[] = [];
+    for (const [name, counts] of playerIndex(rows)) {
+      sorted.push({
+        name,
+        games: counts.white + counts.black,
+        white: counts.white,
+        black: counts.black,
+      });
+    }
+    sorted.sort((a, b) => b.games - a.games || a.name.localeCompare(b.name));
+    topCache = { rows, sorted };
+  }
+  return topCache.sorted.slice(0, Math.max(0, limit));
+}
+
 /**
  * Выборка партий по структурным фильтрам. white матчит ТОЛЬКО row.w, black —
  * ТОЛЬКО row.b (подстрока, нормированное сравнение как в suggestPlayers);

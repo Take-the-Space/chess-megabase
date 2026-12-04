@@ -12,6 +12,13 @@
  * панели поиска по позиции, а не на старте приложения.
  */
 
+import { boardEquals } from "chessops/board";
+import { Chess } from "chessops/chess";
+import { makeFen, parseFen } from "chessops/fen";
+import { Material } from "chessops/setup";
+import { parseUci } from "chessops/util";
+import type { Position } from "chessops";
+
 /** Узел дерева: последовательность uci-ходов от начальной позиции. */
 export interface TreeNode {
   /** партий, прошедших через позицию */
@@ -135,4 +142,150 @@ export async function findPosition(
     if (!cur) return { node: undefined, fromChunk: true };
   }
   return { node: cur, fromChunk: true };
+}
+
+/* ------------------------------------------------------------------ */
+/* E2: общая валидация FEN и поиск пути по дереву                       */
+/* ------------------------------------------------------------------ */
+
+/** Результат проверки FEN: каноническая запись или честная причина. */
+export type FenCheck = { ok: true; fen: string } | { ok: false; error: string };
+
+const FEN_ERROR_RU: Record<string, string> = {
+  ERR_FEN: "не хватает полей — нужно 6: расстановка, ход, рокировки, взятие на проходе, полуходы, номер хода",
+  ERR_BOARD: "не читается расстановка фигур",
+  ERR_POCKETS: "фигуры в запасе — это не классические шахматы",
+  ERR_TURN: "цвет хода должен быть «w» или «b»",
+  ERR_CASTLING: "не читаются права рокировки",
+  ERR_EP_SQUARE: "не читается поле взятия на проходе",
+  ERR_REMAINING_CHECKS: "не читается счётчик шахов",
+  ERR_HALFMOVES: "счётчик полуходов должен быть числом",
+  ERR_FULLMOVES: "номер хода должен быть числом",
+  ERR_EMPTY: "на доске нет фигур",
+  ERR_OPPOSITE_CHECK: "сторона, которая не ходит, под шахом — так не бывает",
+  ERR_PAWNS_ON_BACKRANK: "пешка стоит на первой или последней горизонтали",
+  ERR_KINGS: "нужен ровно один король каждого цвета",
+  ERR_VARIANT: "позиция из варианта шахмат — не поддерживается",
+};
+
+/**
+ * Проверка FEN для поля ввода и редактора (chessops не экспортирует
+ * validateFen): разбор, легальность расстановки (Chess.fromSetup) и
+ * собственные лимиты — больше 9 ферзей или 8 пешек у одного цвета не бывает.
+ * При успехе возвращает каноническую запись (счётчики сохраняются как в FEN).
+ */
+export function validateFen(input: string): FenCheck {
+  const fen = input.trim();
+  if (!fen) return { ok: false, error: "введите FEN" };
+  const parsed = parseFen(fen);
+  if (!parsed.isOk) {
+    const code = parsed.error.message;
+    return { ok: false, error: FEN_ERROR_RU[code] ?? `не разобрать FEN (${code})` };
+  }
+  const setup = parsed.value;
+  const legal = Chess.fromSetup(setup);
+  if (!legal.isOk) {
+    const code = legal.error.message;
+    return { ok: false, error: FEN_ERROR_RU[code] ?? `нелегальная позиция (${code})` };
+  }
+  for (const color of ["white", "black"] as const) {
+    const queens = setup.board.pieces(color, "queen").size();
+    if (queens > 9) {
+      return { ok: false, error: `${queens} ферзей у одного цвета — больше 9 не бывает` };
+    }
+    const pawns = setup.board.pieces(color, "pawn").size();
+    if (pawns > 8) {
+      return { ok: false, error: `${pawns} пешек у одного цвета — больше 8 не бывает` };
+    }
+  }
+  return { ok: true, fen: makeFen(setup) };
+}
+
+/** Найденный путь: uci-ходы от стандартного старта до узла дерева. */
+export interface FenPath {
+  /** ходы от стартовой позиции; пусто — сама стартовая позиция */
+  path: string[];
+  node: TreeNode;
+}
+
+const ROLES = ["pawn", "knight", "bishop", "rook", "queen", "king"] as const;
+
+/** Материал цели должен быть «вложен» в текущий: фигуры не восстанавливаются. */
+function materialCovers(position: Position, target: Material): boolean {
+  const have = Material.fromBoard(position.board);
+  for (const color of ["white", "black"] as const) {
+    for (const role of ROLES) {
+      if (have[color][role] < target[color][role]) return false;
+    }
+  }
+  return true;
+}
+
+/** Совпадение позиции: расстановка, ход и права рокировки (ep не в счёт). */
+function samePosition(position: Position, target: Position): boolean {
+  return (
+    position.turn === target.turn &&
+    position.castles.castlingRights.equals(target.castles.castlingRights) &&
+    boardEquals(position.board, target.board)
+  );
+}
+
+/**
+ * Путь от стандартного старта к позиции FEN по дебютному дереву (DFS до
+ * TREE_PLY_LIMIT полуходов). Отсечения: материал цели не покрывается текущей
+ * позицией — ветка отпадает целиком; права рокировки цели уже потеряны —
+ * тоже. Возвращает первый найденный путь и узел либо null. Невалидный FEN —
+ * исключение с русским текстом (поле ввода проверяет validateFen заранее).
+ * Дерево грузится лениво; между пачками узлов управление отдаётся браузеру.
+ */
+export async function findFenPath(fen: string): Promise<FenPath | null> {
+  const check = validateFen(fen);
+  if (!check.ok) throw new Error(check.error);
+  const parsed = parseFen(check.fen);
+  if (!parsed.isOk) throw new Error("FEN не разобрался");
+  const legal = Chess.fromSetup(parsed.value);
+  if (!legal.isOk) throw new Error("FEN нелегален");
+  const target = legal.value;
+
+  const root = await loadTree();
+  const k = Math.max(0, root.k ?? 0);
+  const targetMaterial = Material.fromBoard(target.board);
+  const targetRights = target.castles.castlingRights;
+  let visited = 0;
+
+  /** Дети узла: до глубины k — из tree.json, глубже — из чанка сегмента. */
+  const children = async (node: TreeNode, path: string[]): Promise<Array<[string, TreeNode]>> => {
+    if (path.length < k) return Object.entries(node.c ?? {});
+    if (path.length === k && node.seg === 1) {
+      const chunk = await loadChunk(path.join("-") || "root");
+      return Object.entries(chunk);
+    }
+    return Object.entries(node.c ?? {});
+  };
+
+  const dfs = async (
+    node: TreeNode,
+    position: Position,
+    path: string[],
+  ): Promise<FenPath | null> => {
+    if (samePosition(position, target)) return { path: [...path], node };
+    if (path.length >= TREE_PLY_LIMIT) return null;
+    for (const [uci, child] of await children(node, path)) {
+      const move = parseUci(uci);
+      if (!move) continue;
+      const next = position.clone();
+      if (!next.isLegal(move)) continue;
+      next.play(move);
+      // Право рокировки потеряно навсегда — цель с этим правом недостижима.
+      if (!targetRights.subsetOf(next.castles.castlingRights)) continue;
+      if (!materialCovers(next, targetMaterial)) continue;
+      visited += 1;
+      if (visited % 2000 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      const found = await dfs(child, next, [...path, uci]);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  return dfs(root, Chess.default(), []);
 }

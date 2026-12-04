@@ -13,6 +13,7 @@ import { buildProfile } from "../data/profile.ts";
 import type { EcoGroupStat, OpponentStat, RatingPoint, Tally } from "../data/profile.ts";
 import { fideProfileUrl } from "../data/fide.ts";
 import type { MetaRow } from "../data/library.ts";
+import { PlayerLink } from "./PlayerLink.tsx";
 
 export interface PlayerProfileProps {
   rows: MetaRow[];
@@ -425,19 +426,26 @@ function OpponentRow(props: { opponent: OpponentStat; onPick: () => void }) {
   const balanceText = () => (balance() > 0 ? `+${balance()}` : `${balance()}`);
 
   return (
-    <button
-      type="button"
+    <div
       class="profile-opp"
-      onClick={props.onPick}
       title={`Победы ${props.opponent.wins} · ничьи ${props.opponent.draws} · поражения ${props.opponent.losses}`}
     >
-      <span class="profile-opp-name">{props.opponent.name}</span>
+      {/* Прозрачная кнопка-оверлей: вся строка (кроме ссылки на профиль) — «партии соперника». */}
+      <button
+        type="button"
+        class="profile-opp-open"
+        aria-label={`Профиль соперника: ${props.opponent.name}`}
+        onClick={props.onPick}
+      />
+      <span class="profile-opp-name">
+        <PlayerLink name={props.opponent.name} onOpen={() => props.onPick()} size="sm" />
+      </span>
       <span class="profile-opp-games font-mono tabular-nums">
         {fmt(props.opponent.games)} {plural(props.opponent.games, "партия", "партии", "партий")}
       </span>
       <span class={`profile-opp-balance font-mono tabular-nums ${balanceClass()}`}>
         {balanceText()}
       </span>
-    </button>
+    </div>
   );
 }

@@ -820,6 +820,48 @@
   line-height: 1.5;
 }
 
+/* Строка соперника: оверлей-кнопка под контентом, ссылки — над ним. */
+.profile-opp {
+  position: relative;
+}
+
+.profile-opp-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.profile-opp-open:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+.profile-opp-name {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.profile-opp-name .player-link {
+  pointer-events: auto;
+}
+
+.profile-opp-games,
+.profile-opp-balance {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+
 /* Заглушка таба до реализации E2/E3: честный текст, без притворства. */
 .lib-placeholder {
   padding: 16px;

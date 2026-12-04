@@ -17,6 +17,7 @@ import {
 } from "../apps/web/src/data/library.ts";
 import { buildProfile } from "../apps/web/src/data/profile.ts";
 import { fideProfileUrl } from "../apps/web/src/data/fide.ts";
+import { LofiEngine } from "../apps/web/src/lib/lofi.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -343,6 +344,28 @@ check("validateFen: канонический вывод (нормализует�
   check("findFenPath: лишний ферзь (недостижимая) → null", unreachable === null);
   check("findFenPath: невалидный FEN → исключение", await findFenPath("мусор").then(() => false, () => true));
   check("findFenPath: время работы разумное (< 5 с на три поиска)", Date.now() - t0 < 5000, `${Date.now() - t0} мс`);
+}
+
+// Музыка (задача M): в Node AudioContext недоступен, но темп и debug() —
+// чистая арифметика и чтение полей, звук для проверки не нужен.
+{
+  const lofi = new LofiEngine();
+  const fresh = lofi.debug();
+  check("музыка: debug() до старта — playing=false, gain=0",
+    fresh.playing === false && fresh.gain === 0, JSON.stringify(fresh));
+  check("музыка: barLen по умолчанию = 5.2", Math.abs(fresh.barLen - 5.2) < 1e-9, `${fresh.barLen}`);
+  lofi.setTempo(0.75);
+  const slow = lofi.debug();
+  check("музыка: темп 0.75 → barLen ≈ 6.93", Math.abs(slow.barLen - 6.933) < 0.01, `${slow.barLen.toFixed(3)}`);
+  check("музыка: setTempo не запускает звук", slow.playing === false && slow.gain === 0);
+  lofi.setTempo(1);
+  check("музыка: темп 1 → barLen 5.2", Math.abs(lofi.debug().barLen - 5.2) < 1e-9, `${lofi.debug().barLen}`);
+  lofi.setTempo(1.4);
+  const fast = lofi.debug();
+  check("музыка: темп 1.4 → barLen ≈ 3.71", Math.abs(fast.barLen - 3.714) < 0.01, `${fast.barLen.toFixed(3)}`);
+  lofi.setTempo(0);
+  check("музыка: некорректный rate игнорируется", Math.abs(lofi.debug().barLen - 3.714) < 0.01, `${lofi.debug().barLen.toFixed(3)}`);
+  check("музыка: rate !== 1 не меняет playing", lofi.debug().playing === false);
 }
 
 console.log(`\nИтого: ${pass} PASS, ${fail} FAIL`);

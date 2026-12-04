@@ -670,6 +670,81 @@
 /* без градиентов и теней.                                             */
 /* ------------------------------------------------------------------ */
 
+.lib-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--kit-line);
+  scrollbar-width: none;
+}
+
+.lib-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.lib-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--kit-radius) var(--kit-radius) 0 0;
+  background: none;
+  color: var(--kit-muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition:
+    color var(--kit-motion),
+    background-color var(--kit-motion);
+}
+
+/* Нижняя полоса активного таба: 2px signal поверх линии таббара. */
+.lib-tab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: transparent;
+  transition: background-color var(--kit-motion);
+}
+
+.lib-tab:hover {
+  color: var(--kit-text);
+  background: var(--kit-panel);
+}
+
+.lib-tab--active {
+  color: var(--kit-text);
+}
+
+.lib-tab--active::after {
+  background: var(--kit-signal);
+}
+
+.lib-tab:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+.lib-tabpanel {
+  padding-top: 4px;
+}
+
+/* Панель, которая уже монтировалась, скрывается атрибутом, а не размонтированием. */
+.lib-tabpanel[hidden] {
+  display: none;
+}
+
+.lib-stage {
+  padding-top: 16px;
+}
+
 /* Имя + иконка профиля: оба элемента кликабельны, строка не рвётся. */
 .player-link {
   display: inline-flex;
@@ -745,3 +820,15 @@
   line-height: 1.5;
 }
 
+/* Заглушка таба до реализации E2/E3: честный текст, без притворства. */
+.lib-placeholder {
+  padding: 16px;
+}
+
+.lib-placeholder-text {
+  max-width: 60ch;
+  margin: 8px 0 0;
+  color: var(--kit-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}

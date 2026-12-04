@@ -31,6 +31,7 @@ import type { GameFilters, MetaRow, ResultFilter, TcFilter } from "../data/libra
 import { TREE_PLY_LIMIT, findPosition } from "../data/tree.ts";
 import type { TreeNode } from "../data/tree.ts";
 import { FilterBar, type FilterField } from "./FilterBar.tsx";
+import { PlayerLink } from "./PlayerLink.tsx";
 import { PlayerProfile } from "./PlayerProfile.tsx";
 import { LofiEngine } from "../lib/lofi.ts";
 
@@ -240,6 +241,37 @@ function syncUrl(filters: GameFilters) {
   if (next !== now) window.history.replaceState(null, "", next);
 }
 
+/** Разделы страницы: таб-панели живут под доской. */
+type TabKey = "games" | "positions" | "players";
+
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "games", label: "Партии" },
+  { key: "positions", label: "Позиции" },
+  { key: "players", label: "Игроки" },
+];
+
+/**
+ * Таб из ссылки: ?tab=positions / ?tab=players, «Партии» — без параметра.
+ * Старые ссылки с ?player= (профиль) или ?game= (партия) открываются на
+ * «Партиях»; неизвестный tab — тоже «Партии».
+ */
+function tabFromUrl(): TabKey {
+  if (typeof window === "undefined") return "games";
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("player") || params.get("game")) return "games";
+  const raw = (params.get("tab") ?? "").trim().toLowerCase();
+  return raw === "positions" || raw === "players" ? raw : "games";
+}
+
+/** Смена таба — только адресная строка, без записи в историю. */
+function syncTabUrl(key: TabKey) {
+  const url = new URL(window.location.href);
+  if (key === "games") url.searchParams.delete("tab");
+  else url.searchParams.set("tab", key);
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState(null, "", next);
+}
+
 export function LibraryApp() {
   const initial = urlFilters();
 
@@ -257,6 +289,40 @@ export function LibraryApp() {
 
   /** Открытый профиль: точное каноническое имя из row.w / row.b. */
   const [profileName, setProfileName] = createSignal(initial.profile);
+
+  /** Активный таб (из ?tab=) и монтировались ли панели: табы ленивые. */
+  const firstTab = tabFromUrl();
+  const [tab, setTab] = createSignal<TabKey>(firstTab);
+  const [mountedPanels, setMountedPanels] = createSignal<Record<TabKey, boolean>>({
+    games: true,
+    positions: firstTab === "positions",
+    players: firstTab === "players",
+  });
+  const tabButtons: Partial<Record<TabKey, HTMLButtonElement>> = {};
+
+  /** Переключение таба: панель монтируется при первом открытии, адрес — replace. */
+  const selectTab = (key: TabKey) => {
+    setTab(key);
+    if (!mountedPanels()[key]) {
+      setMountedPanels((prev) => ({ ...prev, [key]: true }));
+    }
+    syncTabUrl(key);
+  };
+
+  /** Клавиатура таббара: ←/→/Home/End, фокус остаётся на кнопке. */
+  const onTabKey = (event: KeyboardEvent) => {
+    const index = TABS.findIndex((item) => item.key === tab());
+    let next = index;
+    if (event.key === "ArrowLeft") next = (index + TABS.length - 1) % TABS.length;
+    else if (event.key === "ArrowRight") next = (index + 1) % TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = TABS.length - 1;
+    else return;
+    event.preventDefault();
+    const item = TABS[next]!;
+    selectTab(item.key);
+    tabButtons[item.key]?.focus();
+  };
 
   /** Сколько строк держим в выборке: 60, 120, 180… */
   const [limit, setLimit] = createSignal(PAGE);
@@ -613,6 +679,10 @@ export function LibraryApp() {
       ) {
         return;
       }
+      // Фокус на табе — клавиатурой управляет таббар, не доска.
+      if (event.target instanceof HTMLElement && event.target.getAttribute("role") === "tab") {
+        return;
+      }
       if (event.key === "ArrowLeft") { setPlaying(false); step(-1); }
       else if (event.key === "ArrowRight") { setPlaying(false); step(1); }
       else if (event.key === "Home") { setPlaying(false); go(0); }
@@ -630,47 +700,235 @@ export function LibraryApp() {
 
   return (
     <div class="mx-auto w-full max-w-[1080px] px-4 pb-10">
-      {/* Панель фильтров: ВНЕ scroll-контейнера результатов, чтобы dropdown
-          подсказок не обрезался. */}
-      <div class="py-3">
-        <Show
-          when={booted()}
-          fallback={
-            <div class="panel flex flex-wrap items-center justify-between gap-3 p-3">
-              <Show
-                when={bootError()}
-                fallback={<span class="label" role="status">{bootNote()}</span>}
-              >
-                {(message) => (
-                  <>
-                    <span class="text-sm text-signal">{message()}</span>
-                    <button class="btn min-h-10" onClick={() => void boot()}>
-                      Повторить
-                    </button>
-                  </>
-                )}
-              </Show>
-            </div>
-          }
-        >
-          <FilterBar
-            rows={meta()}
-            white={white()}
-            black={black()}
-            query={query()}
-            tc={tc()}
-            result={result()}
-            onChange={change}
-            onSegment={changeSegment}
-            onSwap={swapSides}
-          />
-        </Show>
+      {/* Таббар разделов: над всем контентом, доска — сразу под ним. */}
+      <div class="lib-tabs" role="tablist" aria-label="Разделы библиотеки" onKeyDown={onTabKey}>
+        <For each={TABS}>
+          {(item) => (
+            <button
+              type="button"
+              role="tab"
+              id={`lib-tab-${item.key}`}
+              aria-controls={`lib-panel-${item.key}`}
+              aria-selected={tab() === item.key ? "true" : "false"}
+              tabindex={tab() === item.key ? 0 : -1}
+              ref={(el) => {
+                tabButtons[item.key] = el;
+              }}
+              class={tab() === item.key ? "lib-tab lib-tab--active" : "lib-tab"}
+              onClick={() => selectTab(item.key)}
+            >
+              {item.label}
+            </button>
+          )}
+        </For>
       </div>
 
-      {/* Профиль игрока — в потоке над выдачей и доской; доска живёт ниже. */}
+      {/* Доска с просмотрщиком: смонтирована один раз, живёт во всех табах. */}
+      <section class="lib-stage" aria-label="Просмотрщик партии">
+        <div class="mx-auto w-full max-w-[560px]">
+          <div class="board-frame">
+            <ChessBoard
+              fen={frame().fen}
+              orientation={orientation()}
+              turnColor={frame().turn}
+              dests={new Map()}
+              lastMove={frame().lastMove}
+              check={frame().check}
+              interactive={false}
+              onMove={() => {}}
+            />
+          </div>
+
+          {/* avoid-ai-design-ignore: I2 — геометрические глифы управления доской, существующий выбор кита */}
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <button class="btn" title="В начало (Home)" onClick={() => { setPlaying(false); go(0); }}>
+              ⏮ {/* avoid-ai-design-ignore: I2 */}
+            </button>
+            <button class="btn" title="Назад (←)" onClick={() => { setPlaying(false); step(-1); }}>
+              ◀ {/* avoid-ai-design-ignore: I2 */}
+            </button>
+            <button class="btn-primary" title="Автоплей (пробел)" onClick={() => setPlaying((v) => !v)}>
+              {playing() ? "⏸ Пауза" : "▶ Автоплей"} {/* avoid-ai-design-ignore: I2 */}
+            </button>
+            <button class="btn" title="Вперёд (→)" onClick={() => { setPlaying(false); step(1); }}>
+              ▶ {/* avoid-ai-design-ignore: I2 */}
+            </button>
+            <button class="btn" title="В конец (End)" onClick={() => { setPlaying(false); go(frames().length - 1); }}>
+              ⏭ {/* avoid-ai-design-ignore: I2 */}
+            </button>
+            <select
+              class="border border-line bg-panel-2 px-2 py-2 text-sm text-muted rounded-sm"
+              value={speed()}
+              onChange={(e) => setSpeed(Number(e.currentTarget.value))}
+            >
+              {SPEEDS.map((s, i) => (
+                <option value={i}>{s.label}</option>
+              ))}
+            </select>
+            <button
+              class={`btn ${musicOn() ? "border-signal text-signal" : ""}`}
+              title="Генеративная lofi-музыка (M)"
+              onClick={toggleMusic}
+            >
+              {musicOn() ? "♫ Музыка" : "♪ Тишина"} {/* avoid-ai-design-ignore: I2 */}
+            </button>
+          </div>
+
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <span class="label">
+              Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {Math.max(0, frames().length - 1)}
+            </span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class={`btn min-h-10 ${posPanel() ? "border-signal text-signal" : ""}`}
+                aria-pressed={posPanel()}
+                title="Партии с текущей позицией"
+                onClick={togglePosPanel}
+              >
+                <svg class="pos-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                  <path d="M10 10 L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                Поиск по позиции
+              </button>
+              <button class="btn-ghost" onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}>
+                ⇅ Перевернуть доску
+              </button>
+            </div>
+          </div>
+
+          {/* Панель поиска по позиции: в потоке под доской, следует за курсором. */}
+          <Show when={posPanel()}>
+            <div class="panel pos-panel mt-4 p-3">
+              <div class="pos-head">
+                <span class="section-title">Поиск по позиции</span>
+                <button
+                  type="button"
+                  class="pos-close"
+                  aria-label="Свернуть панель поиска по позиции"
+                  title="Свернуть"
+                  onClick={togglePosPanel}
+                >
+                  ×
+                </button>
+              </div>
+
+              <Show when={posLoading()}>
+                <p class="pos-note pos-loading" role="status">Загрузка дерева позиций…</p>
+              </Show>
+
+              <Switch>
+                <Match when={posState().kind === "idle"}>
+                  <p class="pos-note">Откройте партию — панель покажет другие партии с её позицией.</p>
+                </Match>
+                <Match when={posState().kind === "nonstandard"}>
+                  <p class="pos-note">Партия начинается с нестандартной позиции — вне дебютного дерева.</p>
+                </Match>
+                <Match when={posState().kind === "deep"}>
+                  <p class="pos-note">Позиция глубже дебютного дерева (12 полуходов) — фаза 2.</p>
+                </Match>
+                <Match when={posState().kind === "empty"}>
+                  <p class="pos-note">Редкая позиция — в базе не встречалась.</p>
+                </Match>
+                <Match when={posState().kind === "error"}>
+                  <div class="pos-note">
+                    Дерево позиций не загрузилось.{" "}
+                    <button
+                      type="button"
+                      class="btn-ghost min-h-10"
+                      onClick={() => setPosNonce((value) => value + 1)}
+                    >
+                      Повторить
+                    </button>
+                  </div>
+                </Match>
+                <Match when={posFound()}>
+                  {(state) => (
+                    <>
+                      <p class="pos-count">Позиция встречается в {inGames(state().total)}</p>
+                      <div class="lib-list mt-2 grid gap-1">
+                        <For each={state().rows.slice(0, posShown())}>
+                          {(row) => (
+                            <div
+                              class={`relative border-l-2 transition-colors ${
+                                current()?.i === row.i
+                                  ? "border-signal bg-panel-2"
+                                  : "border-transparent hover:border-line hover:bg-panel-2"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
+                                aria-label={`Открыть партию ${row.w} — ${row.b}`}
+                                onClick={() => void pickGame(row, state().ply)}
+                              />
+                              <div class="pointer-events-none relative z-20 px-2 py-1.5">
+                                <span class="lib-card-line">
+                                  <PlayerLink name={row.w} onOpen={openProfile} />
+                                  <span class="text-faint"> — </span>
+                                  <PlayerLink name={row.b} onOpen={openProfile} />
+                                </span>
+                                <span class="lib-meta">
+                                  <span class="muted meta-text">{formatMeta(row)}</span>
+                                  <Show when={tcLabel(row.tc)}>
+                                    {(label) => <span class="meta-badge">{label()}</span>}
+                                  </Show>
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                      <Show when={state().total > POS_MOST}>
+                        <p class="pos-cap">
+                          топ-{POS_MOST} из {state().total.toLocaleString("ru")} по Elo
+                        </p>
+                      </Show>
+                      <Show when={posShown() < Math.min(state().rows.length, POS_MOST)}>
+                        <button
+                          class="btn mt-1 min-h-10 w-full justify-center"
+                          onClick={() => setPosShown(POS_MOST)}
+                        >
+                          Показать ещё
+                        </button>
+                      </Show>
+                    </>
+                  )}
+                </Match>
+              </Switch>
+            </div>
+          </Show>
+
+          {/* Статус партии: условный, доска при этом остаётся на месте. */}
+          <div class="panel mt-4 p-4">
+            <Show
+              when={current()}
+              fallback={<p class="label">Партия не выбрана — откройте её из списка ниже или из поиска по позиции.</p>}
+            >
+              {(c) => (
+                <>
+                  <span class="section-title lib-card-line">
+                    <PlayerLink name={c().w} onOpen={openProfile} size="sm" />
+                    <span class="text-faint"> — </span>
+                    <PlayerLink name={c().b} onOpen={openProfile} size="sm" />
+                    <span class="lib-result"> {resultOf(c())}</span>
+                  </span>
+                  <p class="label mt-1">{formatMeta(c())} · {c().p} полуходов</p>
+                </>
+              )}
+            </Show>
+            <Show when={loadNote()}>
+              <p class="mt-2 text-sm text-signal">{loadNote()}</p>
+            </Show>
+          </div>
+        </div>
+      </section>
+
+      {/* Профиль игрока — вне таб-контента: открыт из любого таба. */}
       <Show when={booted() ? profileName() : ""}>
         {(name) => (
-          <div class="pb-4">
+          <div class="mt-4">
             <PlayerProfile
               rows={meta()}
               name={name()}
@@ -683,339 +941,176 @@ export function LibraryApp() {
         )}
       </Show>
 
-      <div class="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-        {/* Результаты */}
-        <div class="panel max-h-[70vh] overflow-y-auto p-3 lg:max-h-[720px]">
-          <div class="flex items-baseline justify-between gap-2 px-1">
-            <span class="section-title">Партии</span>
-            <Show when={booted() && filtered()}>
-              <span class="label tabular-nums">{gamesFound(total())}</span>
-            </Show>
-          </div>
-          <Show when={booted() && (applied().player ?? "").trim()}>
-            <div class="mt-2 px-1">
-              <span class="lib-player-chip">
-                <span class="lib-player-chip-label">{applied().player}</span>
-                <button
-                  type="button"
-                  class="lib-player-chip-x"
-                  aria-label="Сбросить фильтр по игроку"
-                  title="Сбросить фильтр по игроку"
-                  onClick={clearPlayer}
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-          </Show>
-          <div class="mt-2 grid gap-1">
-            <For each={results()}>
-              {(row) => (
-                <div
-                  class={`relative border-l-2 transition-colors ${
-                    current()?.i === row.i
-                      ? "border-signal bg-panel-2"
-                      : "border-transparent hover:border-line hover:bg-panel-2"
-                  }`}
-                >
-                  {/* Прозрачная кнопка-оверлей: вся карточка открывает партию. */}
-                  <button
-                    type="button"
-                    class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
-                    aria-label={`Открыть партию ${row.w} — ${row.b}`}
-                    onClick={() => void pickGame(row)}
-                  />
-                  <div class="pointer-events-none relative z-20 px-2 py-1.5">
-                    <span class="block truncate text-sm">
-                      <button
-                        type="button"
-                        class="lib-card-name pointer-events-auto"
-                        title={`Профиль: ${row.w}`}
-                        onClick={() => openProfile(row.w)}
-                      >
-                        {row.w}
-                      </button>
-                      <span class="text-faint"> — </span>
-                      <button
-                        type="button"
-                        class="lib-card-name pointer-events-auto"
-                        title={`Профиль: ${row.b}`}
-                        onClick={() => openProfile(row.b)}
-                      >
-                        {row.b}
-                      </button>
-                    </span>
-                    {/* Вторая строка: текст первым, дальше нейтральные бейджи;
-                        на 360px переносится, бейджи не рвутся (nowrap). */}
-                    <span class="lib-meta">
-                      <span class="muted meta-text">{formatMeta(row)}</span>
-                      <Show when={row.r !== "*"}>
-                        <span class="meta-badge">{resultOf(row)}</span>
-                      </Show>
-                      <Show when={tcLabel(row.tc)}>
-                        {(label) => <span class="meta-badge">{label()}</span>}
-                      </Show>
-                    </span>
-                  </div>
-                </div>
-              )}
-            </For>
-
-            {/* Пустые состояния: панель никогда не молчит. */}
-            <Show when={booted() && !filtered()}>
-              <p class="px-2 py-1.5 text-sm text-faint">
-                Укажите игрока — например, «Карлсен» или «Morozevich». Поле «Чёрные» можно не
-                заполнять.
-              </p>
-            </Show>
-            <Show when={booted() && filtered() && total() === 0}>
-              <p class="px-2 py-1.5 text-sm text-faint">
-                Ничего не найдено. Проверьте написание или попробуйте другую транскрипцию имени
-                (Carlsen, Morozevich).
-              </p>
-            </Show>
-
-            <Show when={results().length < total()}>
-              <button class="btn mt-1 min-h-10 w-full justify-center" onClick={showMore}>
-                Показать ещё
-              </button>
-            </Show>
-          </div>
-        </div>
-
-        {/* Доска + управление */}
-        <div class="grid gap-4">
-          <Show when={current()} fallback={
-            <div class="panel grid place-items-center p-10">
-              <p class="label">Найдите партию — например, «Морозевич» или «Гельфанд»</p>
-            </div>
-          }>
-            <div class="mx-auto w-full max-w-[560px]">
-              <div class="board-frame">
-                <ChessBoard
-                  fen={frame().fen}
-                  orientation={orientation()}
-                  turnColor={frame().turn}
-                  dests={new Map()}
-                  lastMove={frame().lastMove}
-                  check={frame().check}
-                  interactive={false}
-                  onMove={() => {}}
-                />
-              </div>
-
-              {/* avoid-ai-design-ignore: I2 — геометрические глифы управления доской, существующий выбор кита */}
-              <div class="mt-3 flex flex-wrap items-center gap-2">
-                <button class="btn" title="В начало (Home)" onClick={() => { setPlaying(false); go(0); }}>
-                  ⏮ {/* avoid-ai-design-ignore: I2 */}
-                </button>
-                <button class="btn" title="Назад (←)" onClick={() => { setPlaying(false); step(-1); }}>
-                  ◀ {/* avoid-ai-design-ignore: I2 */}
-                </button>
-                <button class="btn-primary" title="Автоплей (пробел)" onClick={() => setPlaying((v) => !v)}>
-                  {playing() ? "⏸ Пауза" : "▶ Автоплей"} {/* avoid-ai-design-ignore: I2 */}
-                </button>
-                <button class="btn" title="Вперёд (→)" onClick={() => { setPlaying(false); step(1); }}>
-                  ▶ {/* avoid-ai-design-ignore: I2 */}
-                </button>
-                <button class="btn" title="В конец (End)" onClick={() => { setPlaying(false); go(frames().length - 1); }}>
-                  ⏭ {/* avoid-ai-design-ignore: I2 */}
-                </button>
-                <select
-                  class="border border-line bg-panel-2 px-2 py-2 text-sm text-muted rounded-sm"
-                  value={speed()}
-                  onChange={(e) => setSpeed(Number(e.currentTarget.value))}
-                >
-                  {SPEEDS.map((s, i) => (
-                    <option value={i}>{s.label}</option>
-                  ))}
-                </select>
-                <button
-                  class={`btn ${musicOn() ? "border-signal text-signal" : ""}`}
-                  title="Генеративная lofi-музыка (M)"
-                  onClick={toggleMusic}
-                >
-                  {musicOn() ? "♫ Музыка" : "♪ Тишина"} {/* avoid-ai-design-ignore: I2 */}
-                </button>
-              </div>
-
-              <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <span class="label">
-                  Ход {cursor() === 0 ? "—" : `${moveLabel(cursor() - 1)} ${frame().san}`} из {Math.max(0, frames().length - 1)}
-                </span>
-                <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    class={`btn min-h-10 ${posPanel() ? "border-signal text-signal" : ""}`}
-                    aria-pressed={posPanel()}
-                    title="Партии с текущей позицией"
-                    onClick={togglePosPanel}
+      {/* Таб «Партии»: фильтры + выдача, смонтирована с первого рендера. */}
+      <section
+        class="lib-tabpanel mx-auto w-full max-w-[760px]"
+        role="tabpanel"
+        id="lib-panel-games"
+        aria-labelledby="lib-tab-games"
+        hidden={tab() !== "games"}
+      >
+        <Show when={mountedPanels().games}>
+          {/* Панель фильтров: вне scroll-контейнера результатов, чтобы dropdown
+              подсказок не обрезался. */}
+          <div class="py-3">
+            <Show
+              when={booted()}
+              fallback={
+                <div class="panel flex flex-wrap items-center justify-between gap-3 p-3">
+                  <Show
+                    when={bootError()}
+                    fallback={<span class="label" role="status">{bootNote()}</span>}
                   >
-                    <svg class="pos-icon" viewBox="0 0 16 16" aria-hidden="true">
-                      <circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-                      <path d="M10 10 L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                    </svg>
-                    Поиск по позиции
-                  </button>
-                  <button class="btn-ghost" onClick={() => setOrientation((o) => (o === "white" ? "black" : "white"))}>
-                    ⇅ Перевернуть доску
-                  </button>
-                </div>
-              </div>
-
-              {/* Панель поиска по позиции: в потоке под доской, следует за курсором. */}
-              <Show when={posPanel()}>
-                <div class="panel pos-panel mt-4 p-3">
-                  <div class="pos-head">
-                    <span class="section-title">Поиск по позиции</span>
-                    <button
-                      type="button"
-                      class="pos-close"
-                      aria-label="Свернуть панель поиска по позиции"
-                      title="Свернуть"
-                      onClick={togglePosPanel}
-                    >
-                      ×
-                    </button>
-                  </div>
-
-                  <Show when={posLoading()}>
-                    <p class="pos-note pos-loading" role="status">Загрузка дерева позиций…</p>
-                  </Show>
-
-                  <Switch>
-                    <Match when={posState().kind === "idle"}>
-                      <p class="pos-note">Откройте партию — панель покажет другие партии с её позицией.</p>
-                    </Match>
-                    <Match when={posState().kind === "nonstandard"}>
-                      <p class="pos-note">Партия начинается с нестандартной позиции — вне дебютного дерева.</p>
-                    </Match>
-                    <Match when={posState().kind === "deep"}>
-                      <p class="pos-note">Позиция глубже дебютного дерева (12 полуходов) — фаза 2.</p>
-                    </Match>
-                    <Match when={posState().kind === "empty"}>
-                      <p class="pos-note">Редкая позиция — в базе не встречалась.</p>
-                    </Match>
-                    <Match when={posState().kind === "error"}>
-                      <div class="pos-note">
-                        Дерево позиций не загрузилось.{" "}
-                        <button
-                          type="button"
-                          class="btn-ghost min-h-10"
-                          onClick={() => setPosNonce((value) => value + 1)}
-                        >
+                    {(message) => (
+                      <>
+                        <span class="text-sm text-signal">{message()}</span>
+                        <button class="btn min-h-10" onClick={() => void boot()}>
                           Повторить
                         </button>
-                      </div>
-                    </Match>
-                    <Match when={posFound()}>
-                      {(state) => (
-                        <>
-                          <p class="pos-count">Позиция встречается в {inGames(state().total)}</p>
-                          <div class="mt-2 grid gap-1">
-                            <For each={state().rows.slice(0, posShown())}>
-                              {(row) => (
-                                <div
-                                  class={`relative border-l-2 transition-colors ${
-                                    current()?.i === row.i
-                                      ? "border-signal bg-panel-2"
-                                      : "border-transparent hover:border-line hover:bg-panel-2"
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
-                                    aria-label={`Открыть партию ${row.w} — ${row.b}`}
-                                    onClick={() => void pickGame(row, state().ply)}
-                                  />
-                                  <div class="pointer-events-none relative z-20 px-2 py-1.5">
-                                    <span class="block truncate text-sm">
-                                      <button
-                                        type="button"
-                                        class="lib-card-name pointer-events-auto"
-                                        title={`Профиль: ${row.w}`}
-                                        onClick={() => openProfile(row.w)}
-                                      >
-                                        {row.w}
-                                      </button>
-                                      <span class="text-faint"> — </span>
-                                      <button
-                                        type="button"
-                                        class="lib-card-name pointer-events-auto"
-                                        title={`Профиль: ${row.b}`}
-                                        onClick={() => openProfile(row.b)}
-                                      >
-                                        {row.b}
-                                      </button>
-                                    </span>
-                                    <span class="lib-meta">
-                                      <span class="muted meta-text">{formatMeta(row)}</span>
-                                      <Show when={tcLabel(row.tc)}>
-                                        {(label) => <span class="meta-badge">{label()}</span>}
-                                      </Show>
-                                    </span>
-                                  </div>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                          <Show when={state().total > POS_MOST}>
-                            <p class="pos-cap">
-                              топ-{POS_MOST} из {state().total.toLocaleString("ru")} по Elo
-                            </p>
-                          </Show>
-                          <Show when={posShown() < Math.min(state().rows.length, POS_MOST)}>
-                            <button
-                              class="btn mt-1 min-h-10 w-full justify-center"
-                              onClick={() => setPosShown(POS_MOST)}
-                            >
-                              Показать ещё
-                            </button>
-                          </Show>
-                        </>
-                      )}
-                    </Match>
-                  </Switch>
+                      </>
+                    )}
+                  </Show>
                 </div>
+              }
+            >
+              <FilterBar
+                rows={meta()}
+                white={white()}
+                black={black()}
+                query={query()}
+                tc={tc()}
+                result={result()}
+                onChange={change}
+                onSegment={changeSegment}
+                onSwap={swapSides}
+              />
+            </Show>
+          </div>
+
+          {/* Результаты */}
+          <div class="panel p-3">
+            <div class="flex items-baseline justify-between gap-2 px-1">
+              <span class="section-title">Партии</span>
+              <Show when={booted() && filtered()}>
+                <span class="label tabular-nums">{gamesFound(total())}</span>
+              </Show>
+            </div>
+            <Show when={(applied().player ?? "").trim()}>
+              <div class="mt-2 px-1">
+                <span class="lib-player-chip">
+                  <span class="lib-player-chip-label">{applied().player}</span>
+                  <button
+                    type="button"
+                    class="lib-player-chip-x"
+                    aria-label="Сбросить фильтр по игроку"
+                    title="Сбросить фильтр по игроку"
+                    onClick={clearPlayer}
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </Show>
+            <div class="lib-list mt-2 grid gap-1">
+              <For each={results()}>
+                {(row) => (
+                  <div
+                    class={`relative border-l-2 transition-colors ${
+                      current()?.i === row.i
+                        ? "border-signal bg-panel-2"
+                        : "border-transparent hover:border-line hover:bg-panel-2"
+                    }`}
+                  >
+                    {/* Прозрачная кнопка-оверлей: вся карточка открывает партию. */}
+                    <button
+                      type="button"
+                      class="absolute inset-0 z-10 m-0 w-full cursor-pointer border-0 bg-transparent p-0"
+                      aria-label={`Открыть партию ${row.w} — ${row.b}`}
+                      onClick={() => void pickGame(row)}
+                    />
+                    <div class="pointer-events-none relative z-20 px-2 py-1.5">
+                      <span class="lib-card-line">
+                        <PlayerLink name={row.w} onOpen={openProfile} />
+                        <span class="text-faint"> — </span>
+                        <PlayerLink name={row.b} onOpen={openProfile} />
+                      </span>
+                      {/* Вторая строка: текст первым, дальше нейтральные бейджи;
+                          на 360px переносится, бейджи не рвутся (nowrap). */}
+                      <span class="lib-meta">
+                        <span class="muted meta-text">{formatMeta(row)}</span>
+                        <Show when={row.r !== "*"}>
+                          <span class="meta-badge">{resultOf(row)}</span>
+                        </Show>
+                        <Show when={tcLabel(row.tc)}>
+                          {(label) => <span class="meta-badge">{label()}</span>}
+                        </Show>
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </For>
+
+              {/* Пустые состояния: панель никогда не молчит. */}
+              <Show when={booted() && !filtered()}>
+                <p class="px-2 py-1.5 text-sm text-faint">
+                  Укажите игрока — например, «Карлсен» или «Morozevich». Поле «Чёрные» можно не
+                  заполнять.
+                </p>
+              </Show>
+              <Show when={booted() && filtered() && total() === 0}>
+                <p class="px-2 py-1.5 text-sm text-faint">
+                  Ничего не найдено. Проверьте написание или попробуйте другую транскрипцию имени
+                  (Carlsen, Morozevich).
+                </p>
               </Show>
 
-              {/* Заголовок и статус загрузки */}
-              <div class="panel mt-4 p-4">
-                <Show when={current()} fallback={null}>
-                  {(c) => (
-                    <span class="section-title">
-                      <button
-                        type="button"
-                        class="lib-card-name"
-                        title={`Профиль: ${c().w}`}
-                        onClick={() => openProfile(c().w)}
-                      >
-                        {c().w}
-                      </button>
-                      <span class="text-faint"> — </span>
-                      <button
-                        type="button"
-                        class="lib-card-name"
-                        title={`Профиль: ${c().b}`}
-                        onClick={() => openProfile(c().b)}
-                      >
-                        {c().b}
-                      </button>
-                      <span> {resultOf(c())}</span>
-                    </span>
-                  )}
-                </Show>
-                <Show when={current()}>
-                  {(c) => <p class="label mt-1">{formatMeta(c())} · {c().p} полуходов</p>}
-                </Show>
-                <Show when={loadNote()}>
-                  <p class="mt-2 text-sm text-signal">{loadNote()}</p>
-                </Show>
-              </div>
+              <Show when={results().length < total()}>
+                <button class="btn mt-1 min-h-10 w-full justify-center" onClick={showMore}>
+                  Показать ещё
+                </button>
+              </Show>
             </div>
-          </Show>
-        </div>
-      </div>
+          </div>
+        </Show>
+      </section>
+
+      {/* Таб «Позиции» (E2): каркас панели ленивый, контент — следующий шаг. */}
+      <section
+        class="lib-tabpanel mx-auto w-full max-w-[760px]"
+        role="tabpanel"
+        id="lib-panel-positions"
+        aria-labelledby="lib-tab-positions"
+        hidden={tab() !== "positions"}
+      >
+        <Show when={mountedPanels().positions}>
+          <div class="panel lib-placeholder">
+            <h2 class="section-title">Позиции</h2>
+            <p class="lib-placeholder-text">
+              Поиск партий по позиции: FEN, редактор доски и путь по дебютному дереву — следующий
+              шаг (E2). Пока текущую позицию ищет кнопка «Поиск по позиции» под доской.
+            </p>
+          </div>
+        </Show>
+      </section>
+
+      {/* Таб «Игроки» (E3): каркас панели ленивый, контент — следующий шаг. */}
+      <section
+        class="lib-tabpanel mx-auto w-full max-w-[760px]"
+        role="tabpanel"
+        id="lib-panel-players"
+        aria-labelledby="lib-tab-players"
+        hidden={tab() !== "players"}
+      >
+        <Show when={mountedPanels().players}>
+          <div class="panel lib-placeholder">
+            <h2 class="section-title">Игроки</h2>
+            <p class="lib-placeholder-text">
+              Профили игроков: сводка, соперники и дебюты — следующий шаг (E3). Пока профиль
+              открывается кликом по имени или иконке рядом с ним.
+            </p>
+          </div>
+        </Show>
+      </section>
     </div>
   );
 }

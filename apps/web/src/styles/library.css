@@ -663,3 +663,85 @@
   font-size: 12px;
   color: var(--kit-faint);
 }
+
+/* ------------------------------------------------------------------ */
+/* E-UX (E1): таббар, доска над контентом, ленивые панели, PlayerLink. */
+/* Только токены кита: panel/panel-2/line/signal/muted, radius 4px,    */
+/* без градиентов и теней.                                             */
+/* ------------------------------------------------------------------ */
+
+/* Имя + иконка профиля: оба элемента кликабельны, строка не рвётся. */
+.player-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  /* Оверлей карточки (z-10) не должен перекрывать ссылку на профиль. */
+  pointer-events: auto;
+  vertical-align: bottom;
+}
+
+.player-link-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Зона клика 40×40, в строке занимает ~20px (padding + отрицательные margin). */
+.player-link-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -10px -10px -10px -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--kit-radius);
+  background: none;
+  color: var(--kit-muted);
+  cursor: pointer;
+  transition:
+    color var(--kit-motion),
+    background-color var(--kit-motion);
+}
+
+.player-link-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.player-link--sm .player-link-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.player-link-icon:hover {
+  color: var(--kit-signal);
+  background: var(--kit-panel-2);
+}
+
+.player-link-icon:focus-visible {
+  outline: 2px solid var(--kit-signal);
+  outline-offset: -2px;
+}
+
+/* Списки в панелях: одна колонка, которая не раздувается min-content'ом
+   (длинные имена и турнирные строки режутся ellipsis'ом внутри строки). */
+.lib-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Первая строка карточки: имена с иконками, длинное имя режется ellipsis'ом. */
+.lib-card-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+}
+

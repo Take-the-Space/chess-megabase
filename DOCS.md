@@ -322,12 +322,31 @@ sail box cp --user 0:0 .data-out/index.jsonl sb_...:/data/index.new.jsonl
 # на боксе: mv stage-canonical → canonical, swap index.jsonl,
 # rm library.sqlite, перезапуск python3 /data/server.py (пересоберёт sqlite)
 # проверка бокса (x-db-key обязателен):
-#   curl -s -H "x-db-key: <ключ>" https://<box>/stats        # должно быть 115142 games
+#   curl -s -H "x-db-key: <ключ>" https://<box>/stats        # должно быть 154558 games
+#   (число = строкам index.jsonl, залитого на бокс; 154558 — актуально на 2026-12-13)
 #   curl -s -H "x-db-key: <ключ>" https://<box>/g/<alias-id> # PGN выжившей партии
+```
+
+## Бокс библиотеки: sleeping, а не paused (грабля 2026-12-09)
+
+Wake-on-demand в приложении будит бокс только из состояния `sleeping`.
+`pause` трафик игнорирует — снаружи это выглядит как «Библиотека не отвечает»
+(клиент честно ретраит 20 попыток, бокс отвечает 409). При «чистке» бокс
+останавливать через `pause` нельзя — либо оставить auto-sleep, либо явно
+`sail box sleep <id>`: оба состояния просыпаются от входящего трафика сами.
+
+```bash
+sail box sleep sb_15ca5b18-9463-491a-81ae-07f260ec300e   # дешёвый покой, будится трафиком
+# pause — только если нужно гарантированное молчание (и тогда приложение ляжет)
+```
+
+Финальные шаги релиза (после пересборки данных):
+
+```bash
 ./node_modules/.bin/wrangler deploy              # meta.json — статический ассет
 # проверка прода: ETag /data/meta.json изменился; /app/ открывается,
 # ?game=<alias> и ?game=<хранитель> грузят партию без ошибок в консоли
-sail box pause sb_...
+sail box sleep sb_...   # НЕ pause: wake-on-demand будит только sleeping (см. выше)
 ```
 
 ## Фолбэк алиасов на фронтенде
@@ -418,7 +437,8 @@ pgnmentor отдаёт коллекции с CRLF. `scripts/build-index.mjs` п�
 поднялся, `/stats` → 153 052 games. `wrangler deploy` — версия b2f27e26;
 ETag `/data/meta.json` обновился (`3dcfca2624e5821c49fffa229abef9d4`),
 прод-смоук: «Карлсен» 4 345, доска рендерит, консоль без ошибок, старые и
-новые `?game=` живы. Бокс после работы — pause.
+новые `?game=` живы. Бокс после работы — pause (историческая запись того
+периода; так больше не делаем — только sleep, см. «sleeping, а не paused»).
 
 # Задача D1a: Elo/раунд в meta + пилот TWIC (2026-12-03)
 

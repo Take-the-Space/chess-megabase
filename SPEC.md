@@ -466,7 +466,8 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
    старые ?game= живы; headless Playwright (/tmp/opencode/pw).
 7. IndexedDB-кеш клиента инвалидировался (ETag-механизм задачи A).
 8. SPEC/DOCS обновлены (источники, лицензии, якоря), коммиты, push main,
-   wrangler deploy, бокс pgn-library — pause после работы.
+   wrangler deploy, бокс pgn-library — sleep после работы (НЕ pause:
+   wake-on-demand будит только sleeping, см. граблю 2026-12-09).
 
 ## Итоги задачи B (факт, 2026-12-03)
 - Инжест: pgnmentor +31 118 (10 якорей: Gukesh 2402, Erigaisi 4644,
@@ -482,7 +483,7 @@ Abdusattorov, Duda, Wei, Yu. Импосторы отсечены по отсут
   одна копия каждой из 14 партий (keeper ding-02102…02115).
 - Деплой: бокс — canonical 34 файла (90.3 MB), index.jsonl 153 052 строки,
   library.sqlite пересобран; wrangler версия b2f27e26, ETag
-  W/«3dcfca2624e5821c49fffa229abef9d4». Бокс — pause после работы.
+  W/«3dcfca2624e5821c49fffa229abef9d4». Бокс — sleep после работы.
 - QA: целостность .data-out 0 bad; p=0 строки — 13/13 легитимные незыгранные
   (forfeit/abandoned); пересчёт plies по всем 129 828 партиям — 0 мисматчей;
   смоук прод — все пункты PASS (найденные «FAIL» e2e-фильтров — устаревшие
